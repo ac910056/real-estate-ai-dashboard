@@ -4,6 +4,7 @@ import plotly.graph_objects as go
 import requests
 import zipfile
 import io
+import os
 import re
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -13,10 +14,12 @@ import google.generativeai as genai
 # --- 網頁設定 ---
 st.set_page_config(page_title="甲桂林廣告雙北實登｜業主報告版", layout="wide")
 
+CACHE_FILE = "moi_dual_taipei_cache.pkl"
+
 # --- 自訂 CSS：白底圓角卡片＋分棟上色銷控表 ---
 st.markdown("""
 <style>
-    .block-container { padding-top: 1.8rem; padding-bottom: 2.5rem; max-width: 1260px; }
+    .block-container { padding-top: 1.8rem; padding-bottom: 2.5rem; max-width: 1280px; }
     .case-header {
         background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 14px;
         padding: 20px 24px 14px 24px; margin-bottom: 18px;
@@ -28,15 +31,15 @@ st.markdown("""
         padding: 6px 14px; border-radius: 999px; float: right; margin-top: 6px;
     }
     .case-sub { color: #64748B; font-size: 0.92rem; margin-top: 6px; margin-bottom: 16px; }
-    .kpi-card { background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; padding: 14px 18px; }
-    .kpi-card-blue { background: #F0F6FF; border: 1px solid #DBEAFE; border-radius: 12px; padding: 14px 18px; }
+    .kpi-card { background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; padding: 14px 16px; }
+    .kpi-card-blue { background: #F0F6FF; border: 1px solid #DBEAFE; border-radius: 12px; padding: 14px 16px; }
     .kpi-label { font-size: 0.8rem; color: #64748B; margin-bottom: 4px; }
-    .kpi-val-blue { font-size: 1.7rem; font-weight: 800; color: #2563EB; }
-    .kpi-val-dark { font-size: 1.6rem; font-weight: 800; color: #0F172A; }
-    .kpi-unit { font-size: 0.82rem; font-weight: 500; color: #64748B; margin-left: 4px; }
+    .kpi-val-blue { font-size: 1.55rem; font-weight: 800; color: #2563EB; }
+    .kpi-val-dark { font-size: 1.45rem; font-weight: 800; color: #0F172A; }
+    .kpi-unit { font-size: 0.8rem; font-weight: 500; color: #64748B; margin-left: 3px; }
     .case-footer {
         border-top: 1px solid #E2E8F0; margin-top: 16px; padding-top: 10px;
-        font-size: 0.84rem; color: #475569; display: flex; justify-content: space-between;
+        font-size: 0.84rem; color: #475569; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
     }
     .stTabs [data-baseweb="tab-list"] { gap: 24px; border-bottom: 1px solid #E2E8F0; }
     .stTabs [data-baseweb="tab"] { font-size: 0.98rem; font-weight: 600; color: #64748B; padding-bottom: 10px; }
@@ -80,6 +83,19 @@ def format_ym(raw_date_str):
         return f"{roc_y + 1911}-{m}"
     return str(raw_date_str)[:7]
 
+# --- 計算首筆至今的月數差（用於去化速度）---
+def calc_months_span(ym_series):
+    valid = sorted([y for y in ym_series.dropna().astype(str).unique() if re.match(r"^\d{4}-\d{2}$", y)])
+    if not valid:
+        return 1
+    try:
+        y1, m1 = map(int, valid[0].split("-"))
+        y2, m2 = map(int, valid[-1].split("-"))
+        span = (y2 - y1) * 12 + (m2 - m1) + 1
+        return max(span, 1)
+    except Exception:
+        return 1
+
 # --- 精準清理棟別與戶號（保護 A1、A2、A10、A11、A棟A3）---
 def clean_unit_no(raw_unit):
     if pd.isna(raw_unit):
@@ -90,7 +106,7 @@ def clean_unit_no(raw_unit):
     u = re.sub(r"\d{1,2}\s*[Ff樓]\s*號?$", "", u)
     return u.replace("號", "").strip()
 
-# --- 提取分棟群組代碼（用來決定上色與粗分隔線位置）---
+# --- 提取分棟群組代碼 ---
 def get_building_group(unit_label):
     s = str(unit_label).strip()
     m_dong = re.match(r"^([A-Za-z0-9一二三四五六七八九十]+棟)", s)
@@ -101,20 +117,13 @@ def get_building_group(unit_label):
         return m_alpha.group(1).upper()
     return "一般"
 
-# --- 戶號自然排序（A2 排在 A10 前面，並依棟別分群）---
+# --- 戶號自然排序 ---
 def natural_sort_key(s):
     return [int(text) if text.isdigit() else text.lower() for text in re.split(r"(\d+)", str(s))]
 
-# --- 分棟柔和色票 ---
 BLDG_PALETTE = [
-    "#E2E8F0",  # 灰藍
-    "#FDE8E8",  # 粉橘
-    "#E0F2FE",  # 天藍
-    "#FEF3C7",  # 淡黃
-    "#DCFCE7",  # 淡綠
-    "#F3E8FF",  # 淡紫
-    "#F1F5F9",  # 霧灰
-    "#FFEDD5",  # 暖杏
+    "#E2E8F0", "#FDE8E8", "#E0F2FE", "#FEF3C7",
+    "#DCFCE7", "#F3E8FF", "#F1F5F9", "#FFEDD5",
 ]
 
 # --- 自動抓取 Google 新聞 RSS ---
@@ -196,7 +205,6 @@ def parse_moi_zip(content_bytes):
         for _, row in raw_df.iterrows():
             try:
                 ym_str = format_ym(row.get("交易年月日", ""))
-                # 強制排除 114 年（2025年）以前的舊交易資料
                 if len(ym_str) >= 4 and ym_str[:4].isdigit() and int(ym_str[:4]) < 2025:
                     continue
 
@@ -239,7 +247,7 @@ def parse_moi_zip(content_bytes):
                 continue
     return pd.DataFrame(cleaned_rows)
 
-# --- 動態抓取 114 年起至當前年分所有季別＋當期 ---
+# --- 動態抓取 114 年起至當前年分所有季別＋當期，並寫入本機持久化快取 ---
 def fetch_moi_opendata():
     headers = {"User-Agent": "Mozilla/5.0"}
     current_roc_year = datetime.now().year - 1911
@@ -261,19 +269,34 @@ def fetch_moi_opendata():
     if not dfs:
         return pd.DataFrame()
     combined = pd.concat(dfs, ignore_index=True)
-    return combined.drop_duplicates(subset=["建案名稱", "門牌", "戶號", "樓層", "交易年月", "總價(萬)"])
+    combined = combined.drop_duplicates(subset=["建案名稱", "門牌", "戶號", "樓層", "交易年月", "總價(萬)"])
+    try:
+        combined.to_pickle(CACHE_FILE)
+    except Exception:
+        pass
+    return combined
+
+# --- 啟動時優先讀取本機快取（秒開）---
+if "live_df" not in st.session_state and os.path.exists(CACHE_FILE):
+    try:
+        st.session_state["live_df"] = pd.read_pickle(CACHE_FILE)
+    except Exception:
+        pass
 
 # --- 側邊欄：資料同步 ---
 with st.sidebar:
     st.markdown("### 資料管理")
     current_roc = datetime.now().year - 1911
-    if st.button(f"🔄 同步雙北實登 (114–{current_roc}年)", use_container_width=True):
+    if os.path.exists(CACHE_FILE):
+        mtime = datetime.fromtimestamp(os.path.getmtime(CACHE_FILE)).strftime("%Y-%m-%d %H:%M")
+        st.caption(f"⚡ 已載入快取（更新：{mtime}）")
+    if st.button(f"🔄 強制更新雙北實登 (114–{current_roc}年)", use_container_width=True):
         with st.spinner(f"正在下載並合併雙北 114 年至 {current_roc} 年所有季別與當期資料..."):
             try:
                 live = fetch_moi_opendata()
                 if not live.empty:
                     st.session_state["live_df"] = live
-                    st.success(f"同步完成：雙北共 {len(live)} 筆")
+                    st.success(f"同步完成並已快取：共 {len(live)} 筆")
                 else:
                     st.warning("目前內政部伺服器未回傳有效資料。")
             except Exception as e:
@@ -284,9 +307,8 @@ with st.sidebar:
 
 # --- 載入資料 ---
 df = st.session_state.get("live_df", pd.DataFrame())
-
 if df.empty:
-    st.info(f"請展開左側欄點擊「🔄 同步雙北實登 (114–{current_roc}年)」載入最新資料。")
+    st.info(f"請展開左側欄點擊「🔄 強制更新雙北實登 (114–{current_roc}年)」下載並建立本機快取。")
     st.stop()
 
 # 數值與時間欄位整理
@@ -336,10 +358,10 @@ col_logo, col_search = st.columns([2.2, 2.8])
 with col_logo:
     st.markdown("### 甲桂林廣告雙北實登｜業主報告版")
 with col_search:
-    all_projects = ["📊 【全區成交總覽】"] + sorted(df["建案名稱"].dropna().unique().tolist())
+    all_projects = ["📊 【全區成交總覽 / 競品PK】"] + sorted(df["建案名稱"].dropna().unique().tolist())
     selected_case = st.selectbox("選擇模式或建案", all_projects, label_visibility="collapsed")
 
-is_area_view = (selected_case == "📊 【全區成交總覽】")
+is_area_view = (selected_case == "📊 【全區成交總覽 / 競品PK】")
 case_all = df.copy() if is_area_view else df[df["建案名稱"] == selected_case].copy()
 case_df = case_all.copy()
 if exclude_bad and "是否排除" in case_df.columns:
@@ -361,8 +383,17 @@ sum_billion = case_df["總價(萬)"].sum() / 10000 if n_filtered > 0 else 0
 valid_yms = sorted([y for y in case_df["交易年月"].dropna().unique() if "-" in y])
 first_ym = valid_yms[0] if valid_yms else "-"
 latest_ym = valid_yms[-1] if valid_yms else "-"
-park_avg = case_df[case_df["車位價(萬)"] > 0]["車位價(萬)"].mean() if n_filtered > 0 else 0
-park_str = f"，車位均{park_avg:.0f}萬" if pd.notna(park_avg) and park_avg > 0 else ""
+months_span = calc_months_span(case_df["交易年月"]) if n_filtered > 0 else 1
+avg_monthly_sales = n_filtered / months_span if n_filtered > 0 else 0
+
+# 車位獨立統計
+park_df = case_df[case_df["車位價(萬)"] > 0]["車位價(萬)"] if n_filtered > 0 else pd.Series(dtype=float)
+park_avg = park_df.mean() if len(park_df) > 0 else 0
+park_min = park_df.min() if len(park_df) > 0 else 0
+park_max = park_df.max() if len(park_df) > 0 else 0
+park_display = f"{park_avg:.0f}萬（{park_min:.0f}–{park_max:.0f}萬）" if len(park_df) > 0 else "無獨立車位價"
+park_str = f"，車位均{park_avg:.0f}萬" if len(park_df) > 0 else ""
+
 dist_label = "、".join(selected_dists) if selected_dists else "雙北全區"
 display_title = f"{dist_label}｜全區成交總覽" if is_area_view else selected_case
 district = dist_label if is_area_view else (case_all["行政區"].iloc[0] if "行政區" in case_all.columns and len(case_all) > 0 else "")
@@ -378,7 +409,7 @@ with tab1:
             <span class="badge-blue">{n_filtered} 筆 / {n_total} 戶</span>
         </div>
         <div class="case-sub">📍 {district}</div>
-        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px;">
+        <div style="display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px;">
             <div class="kpi-card-blue">
                 <div class="kpi-label">平均單價</div>
                 <div class="kpi-val-blue">{avg_unit:.1f}<span class="kpi-unit">萬/坪</span></div>
@@ -395,48 +426,61 @@ with tab1:
                 <div class="kpi-label">總價區間</div>
                 <div class="kpi-val-dark">{min_total:,.0f}–{max_total:,.0f}<span class="kpi-unit">萬</span></div>
             </div>
+            <div class="kpi-card-blue">
+                <div class="kpi-label">平均月去化</div>
+                <div class="kpi-val-blue">{avg_monthly_sales:.1f}<span class="kpi-unit">戶/月</span></div>
+            </div>
         </div>
         <div class="case-footer">
             <div>
                 平均坪數 <b>{avg_area:.1f} 坪</b> &nbsp;&nbsp;
+                車位均價 <b>{park_display}</b> &nbsp;&nbsp;
                 成交總額 <b>{sum_billion:.2f} 億</b> &nbsp;&nbsp;
                 首筆實登 <b>{first_ym}</b> &nbsp;&nbsp;
                 最新紀錄 <b>{latest_ym}</b>
             </div>
-            <div style="color:#94A3B8;">ⓘ 已套用左側區域、時間與排除條件</div>
+            <div style="color:#94A3B8;">ⓘ 歷時 {months_span} 個月（已套用左側篩選條件）</div>
         </div>
     </div>
     """, unsafe_allow_html=True)
 
-    st.markdown("#### 月度成交趨勢")
-    st.caption("成交筆數與平均單價變化")
-    monthly = case_df.groupby("交易年月").agg(
-        交易筆數=("門牌", "count"),
-        平均單價=("扣車位單價", "mean")
-    ).reset_index().sort_values("交易年月")
-
-    fig = go.Figure()
-    fig.add_trace(go.Bar(
-        x=monthly["交易年月"], y=monthly["交易筆數"], name="交易筆數",
-        marker_color="#2563EB", text=monthly["交易筆數"], textposition="outside", yaxis="y1"
-    ))
-    fig.add_trace(go.Scatter(
-        x=monthly["交易年月"], y=monthly["平均單價"].round(2), name="平均單價 (萬/坪)",
-        mode="lines+markers", line=dict(color="#E11D48", width=2.5),
-        marker=dict(size=8, color="#FFFFFF", line=dict(color="#E11D48", width=2.5)), yaxis="y2"
-    ))
-    fig.update_layout(
-        height=360, plot_bgcolor="#FFFFFF", paper_bgcolor="#FFFFFF",
-        legend=dict(orientation="h", yanchor="bottom", y=1.05, xanchor="left", x=0),
-        xaxis=dict(type="category", title=""),
-        yaxis=dict(title="交易筆數", gridcolor="#F1F5F9"),
-        yaxis2=dict(title="單價 (萬/坪)", overlaying="y", side="right", showgrid=False),
-        margin=dict(l=40, r=40, t=30, b=30)
-    )
-    st.plotly_chart(fig, use_container_width=True)
-
-    st.divider()
     if is_area_view:
+        # --- 競品 PK 比較專區 ---
+        st.markdown("#### 競品 PK 比較與月度疊圖")
+        proj_options = sorted(case_df["建案名稱"].dropna().unique().tolist())
+        pk_default = proj_options[:3] if len(proj_options) >= 3 else proj_options
+        pk_cases = st.multiselect("勾選 2～4 個同生活圈建案進行並排比較", proj_options, default=pk_default, max_selections=4)
+
+        if pk_cases:
+            pk_rows = []
+            fig_pk = go.Figure()
+            for p in pk_cases:
+                sub = case_df[case_df["建案名稱"] == p]
+                p_yms = sorted([y for y in sub["交易年月"].dropna().unique() if "-" in y])
+                p_span = calc_months_span(sub["交易年月"])
+                p_cnt = len(sub)
+                pk_rows.append({
+                    "建案名稱": p,
+                    "首筆實登": p_yms[0] if p_yms else "-",
+                    "揭露戶數": p_cnt,
+                    "平均單價(萬/坪)": round(sub["扣車位單價"].mean(), 1),
+                    "總價帶(萬)": f"{sub['總價(萬)'].min():,.0f}–{sub['總價(萬)'].max():,.0f}",
+                    "月均去化(戶/月)": round(p_cnt / p_span, 1)
+                })
+                m_sub = sub.groupby("交易年月").agg(筆數=("門牌", "count")).reset_index().sort_values("交易年月")
+                fig_pk.add_trace(go.Scatter(x=m_sub["交易年月"], y=m_sub["筆數"], mode="lines+markers", name=p))
+
+            st.dataframe(pd.DataFrame(pk_rows), use_container_width=True, hide_index=True)
+            fig_pk.update_layout(
+                height=340, plot_bgcolor="#FFFFFF", paper_bgcolor="#FFFFFF",
+                xaxis=dict(type="category", title="交易年月"),
+                yaxis=dict(title="月成交戶數", gridcolor="#F1F5F9"),
+                legend=dict(orientation="h", yanchor="bottom", y=1.05, xanchor="left", x=0),
+                margin=dict(l=40, r=40, t=30, b=30)
+            )
+            st.plotly_chart(fig_pk, use_container_width=True)
+
+        st.divider()
         st.markdown(f"#### {dist_label}｜各建案成交統計總表")
         area_summary = case_df.groupby(["建案名稱", "行政區"]).agg(
             成交筆數=("門牌", "count"),
@@ -450,6 +494,34 @@ with tab1:
         area_summary["平均建坪"] = area_summary["平均建坪"].round(1)
         st.dataframe(area_summary, use_container_width=True, hide_index=True)
     else:
+        st.markdown("#### 月度成交趨勢")
+        st.caption("成交筆數與平均單價變化")
+        monthly = case_df.groupby("交易年月").agg(
+            交易筆數=("門牌", "count"),
+            平均單價=("扣車位單價", "mean")
+        ).reset_index().sort_values("交易年月")
+
+        fig = go.Figure()
+        fig.add_trace(go.Bar(
+            x=monthly["交易年月"], y=monthly["交易筆數"], name="交易筆數",
+            marker_color="#2563EB", text=monthly["交易筆數"], textposition="outside", yaxis="y1"
+        ))
+        fig.add_trace(go.Scatter(
+            x=monthly["交易年月"], y=monthly["平均單價"].round(2), name="平均單價 (萬/坪)",
+            mode="lines+markers", line=dict(color="#E11D48", width=2.5),
+            marker=dict(size=8, color="#FFFFFF", line=dict(color="#E11D48", width=2.5)), yaxis="y2"
+        ))
+        fig.update_layout(
+            height=360, plot_bgcolor="#FFFFFF", paper_bgcolor="#FFFFFF",
+            legend=dict(orientation="h", yanchor="bottom", y=1.05, xanchor="left", x=0),
+            xaxis=dict(type="category", title=""),
+            yaxis=dict(title="交易筆數", gridcolor="#F1F5F9"),
+            yaxis2=dict(title="單價 (萬/坪)", overlaying="y", side="right", showgrid=False),
+            margin=dict(l=40, r=40, t=30, b=30)
+        )
+        st.plotly_chart(fig, use_container_width=True)
+
+        st.divider()
         col_info_h, col_info_link = st.columns([3.8, 1.2])
         with col_info_h:
             st.markdown(f'<div class="info-section-title">{selected_case}｜建案基本資料與個案特色</div>', unsafe_allow_html=True)
@@ -460,12 +532,13 @@ with tab1:
         if not GEMINI_API_KEY:
             st.warning("請至 Streamlit 後台 Manage app → Settings → Secrets 新增 GEMINI_API_KEY，即可自動上網整理完整基本資料。")
         else:
-            deal_str = f"實登 {n_filtered} 筆，均價 {avg_unit:.1f} 萬/坪{park_str}"
+            deal_str = f"實登 {n_filtered} 筆，均價 {avg_unit:.1f} 萬/坪{park_str}，月均去化 {avg_monthly_sales:.1f} 戶/月"
             with st.spinner(f"正在上網搜集「{selected_case}」公開資訊並交叉彙整..."):
                 try:
                     info_md = get_ai_basic_info(selected_case, district, first_ym, deal_str)
                     with st.container(border=True):
                         st.markdown(info_md)
+                        st.caption("⚠️ 以上為 AI 彙整網路公開資料初稿，正式對業主簡報前請核對關鍵數字。")
                 except Exception as e:
                     st.error(f"基本資料載入失敗：{e}")
 
@@ -474,11 +547,13 @@ with tab2:
     st.dataframe(case_df, use_container_width=True, hide_index=True)
 
 with tab3:
-    st.markdown(f"#### {display_title}｜銷控表")
+    col_t3_h, col_t3_dl = st.columns([3.8, 1.2])
+    with col_t3_h:
+        st.markdown(f"#### {display_title}｜銷控表")
     if is_area_view:
         st.info("請在上方搜尋列選擇「單一建案」，即可檢視該建案的分棟×樓層×戶號銷控表。")
     elif n_filtered > 0:
-        st.caption("紅字粗體代表 2026（115年）成交，黑字代表 2025（114年）成交；已自動分棟上色並加上粗分隔線。")
+        st.caption("紅字粗體代表 2026（115年）成交，黑字代表 2025（114年）成交；同格多筆紀錄取最新一筆並標註 (重)。")
         pivot_src = case_df.copy()
 
         def parse_floor_num(f_str):
@@ -498,7 +573,6 @@ with tab3:
 
         pivot_src["樓層數"] = pivot_src["樓層"].apply(parse_floor_num)
 
-        # 直接使用已清理完畢的戶號，不再重複清洗
         if "戶號" in pivot_src.columns and pivot_src["戶號"].astype(str).str.strip().replace("nan", "").ne("").any():
             pivot_src["橫軸戶別"] = pivot_src["戶號"].astype(str).str.strip()
         elif pivot_src["門牌"].astype(str).str.contains(r"\d+號").any():
@@ -515,15 +589,34 @@ with tab3:
         bldg_color_map = {b: BLDG_PALETTE[i % len(BLDG_PALETTE)] for i, b in enumerate(unique_bldgs)}
         max_f = int(pivot_src["樓層數"].max()) if pivot_src["樓層數"].max() > 0 else 15
 
+        # 建立 Excel 匯出用的銷控矩陣 DataFrame
+        export_dict = {"樓層": [f"{f}F" for f in range(max_f, 0, -1)]}
+        for u in units:
+            col_vals = []
+            for f in range(max_f, 0, -1):
+                sub = pivot_src[(pivot_src["樓層數"] == f) & (pivot_src["橫軸戶別"] == u)].sort_values("交易年月", ascending=False)
+                col_vals.append(round(sub.iloc[0]["扣車位單價"], 2) if len(sub) > 0 else None)
+            export_dict[u] = col_vals
+        excel_buf = io.BytesIO()
+        with pd.ExcelWriter(excel_buf, engine="openpyxl") as writer:
+            pd.DataFrame(export_dict).to_excel(writer, index=False, sheet_name="銷控表")
+            case_df.to_excel(writer, index=False, sheet_name="交易明細")
+        with col_t3_dl:
+            st.download_button(
+                "📥 匯出此案 Excel",
+                data=excel_buf.getvalue(),
+                file_name=f"{selected_case}_銷控表.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True
+            )
+
         html = ['<div class="matrix-wrap"><table class="sales-matrix">']
-        # 第一列：戶號（分棟上色＋粗線分隔）
         html.append('<thead><tr><th style="background:#F8FAFC; border-right:2px solid #334155;">樓層＼戶號</th>')
         for idx, u in enumerate(units):
             bg = bldg_color_map[bldg_groups[idx]]
             sep_cls = ' class="bldg-sep"' if (idx > 0 and bldg_groups[idx] != bldg_groups[idx - 1]) else ''
             html.append(f'<th{sep_cls} style="background:{bg};">{u}</th>')
         html.append('</tr>')
-        # 第二列：平均建坪
         html.append('<tr><th class="sub-head" style="background:#F8FAFC; border-right:2px solid #334155;">平均建坪</th>')
         for idx, u in enumerate(units):
             bg = bldg_color_map[bldg_groups[idx]]
@@ -532,7 +625,6 @@ with tab3:
             txt = f"{avg_a:.1f}坪" if pd.notna(avg_a) else "-"
             html.append(f'<th class="sub-head{sep_cls}" style="background:{bg};">{txt}</th>')
         html.append('</tr>')
-        # 第三列：平均總價
         html.append('<tr><th class="sub-head" style="background:#F8FAFC; border-right:2px solid #334155; border-bottom:2px solid #334155;">平均總價</th>')
         for idx, u in enumerate(units):
             bg = bldg_color_map[bldg_groups[idx]]
@@ -546,17 +638,16 @@ with tab3:
             html.append(f'<tr><td class="floor-col">{f}F</td>')
             for idx, u in enumerate(units):
                 sep_cls = 'bldg-sep' if (idx > 0 and bldg_groups[idx] != bldg_groups[idx - 1]) else ''
-                sub = pivot_src[(pivot_src["樓層數"] == f) & (pivot_src["橫軸戶別"] == u)]
+                sub = pivot_src[(pivot_src["樓層數"] == f) & (pivot_src["橫軸戶別"] == u)].sort_values("交易年月", ascending=False)
                 if len(sub) > 0:
                     row = sub.iloc[0]
                     unit_p = row["扣車位單價"]
                     ym = str(row["交易年月"])
                     note = str(row.get("備註", "")) if pd.notna(row.get("備註")) else ""
-                    tag = ""
-                    for t in ["露", "特", "裝"]:
-                        if t in note:
-                            tag = f"({t})"
-                            break
+                    tags = [f"({t})" for t in ["露", "特", "裝"] if t in note]
+                    if len(sub) > 1:
+                        tags.append("(重)")
+                    tag = "".join(tags[:2])
                     cls = "price-2026" if ("2026" in ym or "115" in ym) else "price-old"
                     full_cls = f"{cls} {sep_cls}".strip()
                     html.append(f'<td class="{full_cls}">{unit_p:.2f}萬{tag}</td>')
@@ -567,7 +658,6 @@ with tab3:
         html.append('</tbody></table></div>')
         st.markdown("".join(html), unsafe_allow_html=True)
 
-        # 除錯區塊：可展開核對原始「棟及號」欄位
         with st.expander("🔍 查看此案原始「棟及號」對照（除錯用）"):
             debug_cols = [c for c in ["樓層", "原始棟及號", "戶號", "門牌", "建坪", "扣車位單價"] if c in case_df.columns]
             st.dataframe(case_df[debug_cols].head(30), use_container_width=True, hide_index=True)
@@ -575,21 +665,39 @@ with tab3:
         st.info("目前篩選條件下無交易資料可繪製銷控表。")
 
     st.divider()
-    st.markdown("#### AI 個案簡報摘要")
-    if st.button("✨ 生成 150 字內簡報摘要"):
-        if not GEMINI_API_KEY:
-            st.warning("請先在 Streamlit Secrets 設定 GEMINI_API_KEY。")
-        else:
-            with st.spinner("分析中..."):
-                prompt = f"""
-                你是資深房地產代銷企劃，請根據以下實登數據撰寫 120–150 字簡報摘要，語氣內斂精準：
-                - 標的：{display_title}（{district}）
-                - 成交筆數：{n_filtered} 筆，最新紀錄：{latest_ym}
-                - 平均單價：{avg_unit:.1f} 萬/坪（區間 {min_unit:.1f}–{max_unit:.1f}）
-                - 平均總價：{avg_total:,.0f} 萬，成交總額：{sum_billion:.2f} 億
-                """
-                res = genai.GenerativeModel("gemini-3.5-flash-lite").generate_content(prompt)
-                st.success(res.text)
+    st.markdown("#### AI 業主報告輔助")
+    ai_c1, ai_c2 = st.columns(2)
+    with ai_c1:
+        if st.button("✨ 生成 150 字內簡報摘要", use_container_width=True):
+            if not GEMINI_API_KEY:
+                st.warning("請先在 Streamlit Secrets 設定 GEMINI_API_KEY。")
+            else:
+                with st.spinner("分析中..."):
+                    prompt = f"""
+                    你是甲桂林廣告資深代銷企劃，請根據以下實登數據撰寫 120–150 字簡報摘要，語氣內斂精準、不喊口號：
+                    - 標的：{display_title}（{district}）
+                    - 成交筆數：{n_filtered} 筆（月均去化 {avg_monthly_sales:.1f} 戶/月），最新紀錄：{latest_ym}
+                    - 平均單價：{avg_unit:.1f} 萬/坪（區間 {min_unit:.1f}–{max_unit:.1f}）
+                    - 平均總價：{avg_total:,.0f} 萬，車位均價：{park_display}，成交總額：{sum_billion:.2f} 億
+                    """
+                    res = genai.GenerativeModel("gemini-3.5-flash-lite").generate_content(prompt)
+                    st.success(res.text)
+    with ai_c2:
+        if st.button("📝 一鍵生成業主週報判讀與策略建議", use_container_width=True):
+            if not GEMINI_API_KEY:
+                st.warning("請先在 Streamlit Secrets 設定 GEMINI_API_KEY。")
+            else:
+                with st.spinner("結合最新房市新聞撰寫中..."):
+                    top_news = fetch_real_estate_news("台北 新北 房市 央行", max_items=3)
+                    news_str = "；".join([n["title"] for n in top_news]) if top_news else "無最新新聞"
+                    prompt = f"""
+                    你是甲桂林廣告專案主管，請撰寫一段適合放在業主週報結尾的「市場判讀與價格策略建議」（約 180–220 字），語氣沉穩客觀、不喊銷售口號、直接給出可執行建議：
+                    - 本案/區域：{display_title}（{district}）
+                    - 實登表現：{n_filtered} 筆、均價 {avg_unit:.1f} 萬/坪、總價帶 {min_total:,.0f}–{max_total:,.0f} 萬、月均去化 {avg_monthly_sales:.1f} 戶/月、車位均價 {park_display}
+                    - 近期市場新聞背景：{news_str}
+                    """
+                    res = genai.GenerativeModel("gemini-3.5-flash-lite").generate_content(prompt)
+                    st.info(res.text)
 
     st.divider()
     st.markdown("#### 人工修正與備註回存（資料閉環）")
