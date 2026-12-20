@@ -15,6 +15,8 @@ from google.genai import types
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
+import folium
+from streamlit_folium import st_folium
 
 # --- 網頁設定 ---
 st.set_page_config(page_title="甲桂林廣告雙北實登｜業主報告版", layout="wide")
@@ -22,6 +24,7 @@ st.set_page_config(page_title="甲桂林廣告雙北實登｜業主報告版", l
 CACHE_FILE = "moi_dual_taipei_cache.pkl"
 NTPC_LIC_CACHE = "ntpc_licenses_cache.pkl"
 LIC_MAP_FILE = "license_map.json"
+GEO_CACHE_FILE = "geo_cache.json"
 
 # --- 自訂 CSS：建築簡報風 / 暖白 Bento-Grid / 修正頂部被遮擋 ---
 st.markdown("""
@@ -159,6 +162,53 @@ def parse_floor_num(f_str):
 
 BLDG_PALETTE = ["#F3F1EC", "#EFE7DA", "#E9EDF0", "#F2E8E5", "#E8ECE6", "#ECE8F0"]
 
+# --- 讀寫本機經緯度快取（免費 OSM Nominatim）---
+def load_geo_cache():
+    if os.path.exists(GEO_CACHE_FILE):
+        try:
+            with open(GEO_CACHE_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+def save_geo_cache(geo_map):
+    try:
+        with open(GEO_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(geo_map, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+def geocode_address(addr, dist, geo_map):
+    key = f"{dist}_{addr}".strip()
+    if key in geo_map:
+        return geo_map[key]
+    m = re.search(r"([^\s市縣區鄉鎮]{2,6}(?:路|街|大道|段))", str(addr))
+    query = f"{dist}{m.group(1)}" if m else dist
+    try:
+        url = "https://nominatim.openstreetmap.org/search"
+        resp = requests.get(
+            url,
+            params={"q": query, "format": "json", "limit": 1, "countrycodes": "tw"},
+            headers={"User-Agent": "jialin-real-estate-dashboard/1.0"},
+            timeout=10,
+        )
+        if resp.status_code == 200 and resp.json():
+            hit = resp.json()[0]
+            coord = [float(hit["lat"]), float(hit["lon"])]
+            geo_map[key] = coord
+            save_geo_cache(geo_map)
+            return coord
+    except Exception:
+        pass
+    return None
+
+def get_price_color(price, q1, q2, q3):
+    if price >= q3: return "#DC2626"   # 紅：高價區
+    if price >= q2: return "#D97706"   # 黃：中高價
+    if price >= q1: return "#2563EB"   # 藍：中低價
+    return "#16A34A"                   # 綠：親民區
+
 # --- 讀寫人工鎖定的建照對照表（license_map.json）---
 def load_license_map():
     if os.path.exists(LIC_MAP_FILE):
@@ -176,10 +226,9 @@ def save_license_map(lic_map):
     except Exception:
         pass
 
-# --- 抓取新北市建築執照存查 Open Data 並快取 ---
 def fetch_ntpc_licenses():
     all_rows = []
-    for page in range(5):  # 抓最新 10,000 筆以內，兼顧速度與涵蓋率
+    for page in range(5):
         url = f"https://data.ntpc.gov.tw/api/datasets/c1487d7b-fff1-43d3-a2ce-4716eab4d286/json?page={page}&size=2000"
         try:
             resp = requests.get(url, timeout=20)
@@ -202,12 +251,10 @@ def fetch_ntpc_licenses():
             pass
     return df_lic
 
-# --- 三層自動比對邏輯：行政區＋路段/地段 ＋ 總樓層數 ＋ 對照表兜底 ---
 def match_ntpc_license(case_name, district, addr, target_floor, lic_df, lic_map):
     if lic_df.empty:
         return None, pd.DataFrame(), "no_data"
 
-    # 第 3 層優先：已經鎖定過的建照號碼直接秒配對
     if case_name in lic_map:
         saved_no = lic_map[case_name]
         exact = lic_df[lic_df["license_number"].astype(str) == str(saved_no)]
@@ -217,7 +264,6 @@ def match_ntpc_license(case_name, district, addr, target_floor, lic_df, lic_map)
     if not addr:
         return None, pd.DataFrame(), "no_addr"
 
-    # 正規化並提取「路段」或「地段」關鍵字
     s_addr = str(addr)
     dist_short = district.replace("新北市", "").replace("台北市", "").strip()
     m_road = re.search(r"([^\s市縣區鄉鎮]{2,6}(?:路|街|大道|段))", s_addr)
@@ -225,7 +271,6 @@ def match_ntpc_license(case_name, district, addr, target_floor, lic_df, lic_map)
         return None, pd.DataFrame(), "no_keyword"
     kw = m_road.group(1)
 
-    # 第 1 層：行政區＋路段/地段
     site_col = lic_df["building_site"].astype(str)
     cand = lic_df[site_col.str.contains(kw, na=False)]
     if dist_short:
@@ -236,7 +281,6 @@ def match_ntpc_license(case_name, district, addr, target_floor, lic_df, lic_map)
     if len(cand) == 0:
         return None, pd.DataFrame(), "not_found"
 
-    # 第 2 層：疊加「總樓層數 == 建照地上層數」精準鎖定
     if target_floor > 0 and "number_of_stories" in cand.columns:
         stories_num = cand["number_of_stories"].apply(parse_floor_num)
         cand_exact_floor = cand[stories_num == target_floor]
@@ -525,7 +569,6 @@ def fetch_moi_opendata():
         pass
     return combined
 
-# --- 啟動時自動讀取雙快取（實登 + 新北建照）---
 if "live_df" not in st.session_state and os.path.exists(CACHE_FILE):
     try:
         st.session_state["live_df"] = pd.read_pickle(CACHE_FILE)
@@ -726,6 +769,47 @@ with tab1:
     st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
 
     if is_area_view:
+        # === 全區建案分佈大地圖 ===
+        with st.container(border=True):
+            st.markdown("#### 雙北建案分佈地圖（依均價 PR 分色）")
+            st.caption("底圖：內政部國土測繪中心通用電子地圖｜紅：PR75↑ 黃：PR50–74 藍：PR25–49 綠：PR0–24")
+            geo_map = load_geo_cache()
+            proj_stats = case_df.groupby("建案名稱").agg(
+                行政區=("行政區", "first"),
+                門牌=("門牌", "first"),
+                平均單價=("扣車位單價", "mean"),
+                成交筆數=("門牌", "count"),
+            ).reset_index()
+
+            if len(proj_stats) > 0:
+                q1, q2, q3 = proj_stats["平均單價"].quantile([0.25, 0.5, 0.75]).tolist()
+                m = folium.Map(
+                    location=[25.0330, 121.5654],
+                    zoom_start=12,
+                    tiles="https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}",
+                    attr="內政部國土測繪中心",
+                )
+                for _, r in proj_stats.head(60).iterrows():
+                    coord = geocode_address(r["門牌"], r["行政區"], geo_map)
+                    if not coord:
+                        continue
+                    color = get_price_color(r["平均單價"], q1, q2, q3)
+                    label = f"{r['建案名稱']}｜{r['平均單價']:.1f}萬/坪（{r['成交筆數']}戶）"
+                    folium.CircleMarker(
+                        location=coord,
+                        radius=8,
+                        color=color,
+                        fill=True,
+                        fill_color=color,
+                        fill_opacity=0.85,
+                        tooltip=label,
+                        popup=folium.Popup(label, max_width=240),
+                    ).add_to(m)
+                st_folium(m, width=None, height=420, returned_objects=[])
+
+        st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
+
+        # === 競品 PK 比較與月度疊圖 ===
         with st.container(border=True):
             st.markdown("#### 競品 PK 比較與月度疊圖")
             proj_options = sorted(case_df["建案名稱"].dropna().unique().tolist())
@@ -774,7 +858,7 @@ with tab1:
                     )
                     st.markdown(f'<table class="spec-table">{rows_html}</table>', unsafe_allow_html=True)
 
-                # --- 新北市建照三層自動比對區塊 ---
+                # --- 新北市建照三層自動比對 ---
                 if "新北" in district:
                     matched_lic, cand_df, match_status = match_ntpc_license(
                         selected_case, district, spec.get("基地位置", ""), max_tf, ntpc_lic_df, lic_map
@@ -799,7 +883,6 @@ with tab1:
                         elif match_status in ["auto_exact", "auto_road"]:
                             st.caption("✅ 已依路段＋樓層數自動鎖定並存入對照表。")
 
-                    # 若有多筆候選，提供手動點選一次永久鎖定
                     if match_status == "multi" and len(cand_df) > 1:
                         with st.expander("同路段有多筆建照，點選正確一筆永久鎖定"):
                             opts = {
@@ -816,6 +899,33 @@ with tab1:
                         st.caption("※ 尚未下載新北建照快取，請按左側「同步雙北實登＋建照」。")
                     elif match_status == "not_found":
                         st.caption("※ 新北建照快取暫無同路段紀錄。")
+
+                # --- 個案基地與地籍分界小地圖（疊加 NLSC 地籍圖）---
+                geo_map = load_geo_cache()
+                coord = geocode_address(spec.get("基地位置", ""), district, geo_map)
+                if coord:
+                    mini_m = folium.Map(
+                        location=coord,
+                        zoom_start=17,
+                        tiles="https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}",
+                        attr="內政部國土測繪中心",
+                    )
+                    folium.TileLayer(
+                        tiles="https://wmts.nlsc.gov.tw/wmts/LANDSECT/default/GoogleMapsCompatible/{z}/{y}/{x}",
+                        attr="NLSC 地籍圖",
+                        name="地籍分界",
+                        overlay=True,
+                        opacity=0.6,
+                    ).add_to(mini_m)
+                    folium.Marker(
+                        location=coord,
+                        tooltip=f"{selected_case}（{avg_unit:.1f}萬/坪）",
+                        icon=folium.Icon(color="darkred", icon="home"),
+                    ).add_to(mini_m)
+                    folium.LayerControl().add_to(mini_m)
+
+                    st.markdown("**🗺️ 基地位置與地籍分界**")
+                    st_folium(mini_m, width=None, height=280, returned_objects=[])
 
                 if "台北" in district or "臺北" in district:
                     st.link_button("🏛️ 台北市建管處執照存根查詢", "https://dba.gov.taipei/", use_container_width=True)
