@@ -9,14 +9,15 @@ import re
 import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 
 # --- 網頁設定 ---
 st.set_page_config(page_title="甲桂林廣告雙北實登｜業主報告版", layout="wide")
 
 CACHE_FILE = "moi_dual_taipei_cache.pkl"
 
-# --- 自訂 CSS：建築簡報風 / 暖白 Bento-Grid / 深岩灰＋香檳金 ---
+# --- 自訂 CSS：建築簡報風 / 暖白 Bento-Grid / 修正頂部被遮擋 ---
 st.markdown("""
 <style>
     /* 全局暖白背景與字體 */
@@ -92,10 +93,9 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# --- 讀取 Secrets ---
+# --- 讀取 Secrets（新版 google-genai Client）---
 GEMINI_API_KEY = st.secrets.get("GEMINI_API_KEY", "")
-if GEMINI_API_KEY:
-    genai.configure(api_key=GEMINI_API_KEY)
+client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 # --- 民國年月轉西元 YYYY-MM ---
 def format_ym(raw_date_str):
@@ -139,7 +139,7 @@ def get_building_group(unit_label):
 def natural_sort_key(s):
     return [int(text) if text.isdigit() else text.lower() for text in re.split(r"(\d+)", str(s))]
 
-# 柔和暖石色系分棟表頭（取代鮮豔藍紅）
+# 柔和暖石色系分棟表頭
 BLDG_PALETTE = [
     "#F3F1EC",  # 暖石白
     "#EFE7DA",  # 淺香檳
@@ -169,24 +169,15 @@ def fetch_real_estate_news(query, max_items=15):
     except Exception:
         return []
 
-@st.cache_data(ttl=3600)
+# --- 使用新版 google-genai 啟用真正的 Google 聯網搜尋抓取建案規格表 ---
+@st.cache_data(ttl=86400)
 def get_ai_basic_info(case_name, dist, first_ym, deal_summary_str):
-    snippets = []
-    for kw in [
-        f'"{case_name}" 基地面積 投資興建 樓層',
-        f'"{case_name}" 公設比 總戶數 坪數 完工',
-        f'"{case_name}" {dist} 建案'
-    ]:
-        for item in fetch_real_estate_news(kw, max_items=8):
-            snippets.append(f"- [{item['source']}] {item['title']}：{item['desc'][:140]}")
-    web_context = "\n".join(dict.fromkeys(snippets)) if snippets else "（目前未搜集到相關公開新聞片段）"
+    if not client:
+        return "請先在 Streamlit Secrets 設定 `GEMINI_API_KEY`。"
 
     info_prompt = f"""
-    你是專業房地產代銷研究員。以下是剛從網路即時抓取到關於「{case_name}」（位於 {dist}）的公開報導片段：
-    {web_context}
-
-    請綜合上述網路資料與公開房市資訊，整理「{case_name}」的基本資料與個案特色。
-    不確定或查無依據的項目請寫「待確認」，切勿編造數字，不要寫銷售率。
+    你是專業房地產代銷研究員。請透過 Google 搜尋多方查詢台灣建案「{case_name}」（位於 {dist}）的公開規格表（包含樂居、591、好房網、建商官網等）。
+    請確實填入查到的真實數據；若多方查證後仍完全無公開資訊才填「待確認」。不要寫銷售率。
 
     請嚴格使用以下 Markdown 條列格式輸出（每項獨立換行）：
     - **投資興建**：
@@ -203,7 +194,13 @@ def get_ai_basic_info(case_name, dist, first_ym, deal_summary_str):
     **個案特色**
     - （請列出 2 點生活圈、交通或產品特色）
     """
-    res = genai.GenerativeModel("gemini-3.5-flash-lite").generate_content(info_prompt)
+    res = client.models.generate_content(
+        model="gemini-3.5-flash-lite",
+        contents=info_prompt,
+        config=types.GenerateContentConfig(
+            tools=[types.Tool(google_search=types.GoogleSearch())]
+        ),
+    )
     return res.text
 
 def parse_moi_zip(content_bytes):
@@ -379,7 +376,6 @@ if exclude_special and "備註" in case_df.columns:
 
 # 核心指標計算
 n_filtered = len(case_df)
-n_total = len(case_all)
 avg_unit = case_df["扣車位單價"].mean() if n_filtered > 0 else 0
 min_unit = case_df["扣車位單價"].min() if n_filtered > 0 else 0
 max_unit = case_df["扣車位單價"].max() if n_filtered > 0 else 0
@@ -404,7 +400,6 @@ district = dist_label if is_area_view else (case_all["行政區"].iloc[0] if "�
 tab1, tab2, tab3, tab4 = st.tabs(["戰情總覽", "交易明細", "地產新聞", "AI 報告輔助"])
 
 with tab1:
-    # === 第一排 Bento-Grid：左 主 KPI Hero 卡 ＋ 右 月度趨勢圖 ===
     row1_left, row1_right = st.columns([1.05, 1.05], gap="medium")
 
     with row1_left:
@@ -475,7 +470,6 @@ with tab1:
 
     st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
 
-    # === 第二排 Bento-Grid：全區顯示「競品 PK 表」，單案顯示「左 基本資料 ＋ 右 分棟銷控表」===
     if is_area_view:
         with st.container(border=True):
             st.markdown("#### 競品 PK 比較與月度疊圖")
@@ -517,11 +511,11 @@ with tab1:
         with row2_left:
             with st.container(border=True):
                 st.markdown("**建案基本資料與個案特色**")
-                if not GEMINI_API_KEY:
-                    st.warning("請至 Streamlit Secrets 設定 `GEMINI_API_KEY` 以自動上網彙整。")
+                if not client:
+                    st.warning("請至 Streamlit Secrets 設定 `GEMINI_API_KEY` 以啟用 Google 聯網搜尋。")
                 else:
                     deal_str = f"實登 {n_filtered} 筆，均價 {avg_unit:.1f} 萬/坪{park_str}"
-                    with st.spinner("上網比對公開資訊中..."):
+                    with st.spinner("透過 Google 搜尋比對建案規格表中..."):
                         try:
                             info_md = get_ai_basic_info(selected_case, district, first_ym, deal_str)
                             st.markdown(info_md)
@@ -668,7 +662,7 @@ with tab4:
     c1, c2 = st.columns(2)
     with c1:
         if st.button("✨ 生成 150 字內簡報摘要", use_container_width=True):
-            if not GEMINI_API_KEY:
+            if not client:
                 st.warning("請先在 Streamlit Secrets 設定 GEMINI_API_KEY。")
             else:
                 with st.spinner("撰寫中..."):
@@ -679,11 +673,14 @@ with tab4:
                     - 平均單價：{avg_unit:.1f} 萬/坪（區間 {min_unit:.1f}–{max_unit:.1f}）
                     - 平均總價：{avg_total:,.0f} 萬，車位均價：{park_chip} 萬，成交總額：{sum_billion:.2f} 億
                     """
-                    res = genai.GenerativeModel("gemini-3.5-flash-lite").generate_content(prompt)
+                    res = client.models.generate_content(
+                        model="gemini-3.5-flash-lite",
+                        contents=prompt,
+                    )
                     st.success(res.text)
     with c2:
         if st.button("📝 一鍵生成業主週報判讀與策略建議", use_container_width=True):
-            if not GEMINI_API_KEY:
+            if not client:
                 st.warning("請先在 Streamlit Secrets 設定 GEMINI_API_KEY。")
             else:
                 with st.spinner("結合最新新聞撰寫中..."):
@@ -695,5 +692,8 @@ with tab4:
                     - 表現：{n_filtered} 筆、均價 {avg_unit:.1f} 萬/坪、月均去化 {avg_monthly_sales:.1f} 戶/月
                     - 近期新聞：{news_str}
                     """
-                    res = genai.GenerativeModel("gemini-3.5-flash-lite").generate_content(prompt)
+                    res = client.models.generate_content(
+                        model="gemini-3.5-flash-lite",
+                        contents=prompt,
+                    )
                     st.info(res.text)
