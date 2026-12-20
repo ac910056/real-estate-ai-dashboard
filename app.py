@@ -11,7 +11,7 @@ from datetime import datetime
 import google.generativeai as genai
 
 # --- 網頁設定 ---
-st.set_page_config(page_title="雙北代銷實登戰情室", layout="wide")
+st.set_page_config(page_title="甲桂林廣告雙北實登｜業主報告版", layout="wide")
 
 # --- 自訂 CSS：白底圓角卡片＋標準銷控表＋簡報式基本資料 ---
 st.markdown("""
@@ -92,7 +92,7 @@ def load_data(sheet_url):
         except Exception:
             pass
     return pd.DataFrame(columns=[
-        "建案名稱", "行政區", "交易年月", "門牌", "樓層", "總價(萬)",
+        "建案名稱", "行政區", "交易年月", "門牌", "戶號", "樓層", "總價(萬)",
         "建坪", "車位價(萬)", "車位坪", "扣車位單價", "格局", "備註", "是否排除"
     ])
 
@@ -125,7 +125,7 @@ def fetch_real_estate_news(query):
     except Exception:
         return []
 
-# --- 5. AI 自動彙整建案基本資料（不含銷售率，推案時間由實登首筆代入）---
+# --- AI 自動彙整建案基本資料（不含銷售率，推案時間由實登首筆代入）---
 @st.cache_data(ttl=3600)
 def get_ai_basic_info(case_name, dist, first_ym, deal_summary_str):
     info_prompt = f"""
@@ -154,7 +154,7 @@ def get_ai_basic_info(case_name, dist, first_ym, deal_summary_str):
     res = genai.GenerativeModel("gemini-2.5-flash").generate_content(info_prompt)
     return res.text
 
-# --- 解析並清洗內政部雙北 CSV ---
+# --- 解析並清洗內政部雙北 CSV（新增「棟及號」提取為「戶號」）---
 def parse_moi_zip(content_bytes):
     z = zipfile.ZipFile(io.BytesIO(content_bytes))
     cleaned_rows = []
@@ -167,6 +167,11 @@ def parse_moi_zip(content_bytes):
 
         for _, row in raw_df.iterrows():
             try:
+                ym_str = format_ym(row.get("交易年月日", ""))
+                # 強制排除 114 年（2025年）以前的舊交易資料
+                if len(ym_str) >= 4 and ym_str[:4].isdigit() and int(ym_str[:4]) < 2025:
+                    continue
+
                 total_price = float(row.get("總價元", 0)) / 10000
                 total_area = float(row.get("建物移轉總面積平方公尺", 0)) * 0.3025
                 park_price = float(row.get("車位總價元", 0)) / 10000
@@ -183,11 +188,15 @@ def parse_moi_zip(content_bytes):
                 is_excluded = "是" if ("解約" in note or ("商業" in main_use and "一層" in floor) or floor == "一層") else "否"
                 dist = f"{city_name}{str(row.get('鄉鎮市區', ''))}"
 
+                # 讀取內政部預售屋「棟及號」欄位作為戶號
+                unit_raw = str(row.get("棟及號", "")).strip() if pd.notna(row.get("棟及號")) else ""
+
                 cleaned_rows.append({
                     "建案名稱": str(row.get("建案名稱", row.get("鄉鎮市區", "未命名"))),
                     "行政區": dist,
-                    "交易年月": format_ym(row.get("交易年月日", "")),
+                    "交易年月": ym_str,
                     "門牌": str(row.get("土地位置建物門牌", "")),
+                    "戶號": unit_raw,
                     "樓層": floor,
                     "總價(萬)": round(total_price, 1),
                     "建坪": round(total_area, 2),
@@ -202,7 +211,7 @@ def parse_moi_zip(content_bytes):
                 continue
     return pd.DataFrame(cleaned_rows)
 
-# --- 4. 動態抓取 114 年起至當前年分（含 116 年之後）所有季別＋當期 ---
+# --- 動態抓取 114 年起至當前年分所有季別＋當期 ---
 def fetch_moi_opendata():
     headers = {"User-Agent": "Mozilla/5.0"}
     current_roc_year = datetime.now().year - 1911
@@ -224,7 +233,7 @@ def fetch_moi_opendata():
     if not dfs:
         return pd.DataFrame()
     combined = pd.concat(dfs, ignore_index=True)
-    return combined.drop_duplicates(subset=["建案名稱", "門牌", "樓層", "交易年月", "總價(萬)"])
+    return combined.drop_duplicates(subset=["建案名稱", "門牌", "戶號", "樓層", "交易年月", "總價(萬)"])
 
 # --- 側邊欄：資料管理 ---
 with st.sidebar:
@@ -258,13 +267,15 @@ if df.empty:
     st.info(f"目前尚無資料，請展開左側欄點擊「同步雙北實登 (114–{current_roc}年)」或上傳 Excel 檔案。")
     st.stop()
 
-# 數值與時間欄位整理（年份、季別、月份）
+# 數值與時間欄位整理（強制從 114 年起算）
 for col in ["總價(萬)", "建坪", "扣車位單價", "車位價(萬)"]:
     if col in df.columns:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
 df["交易年月"] = df["交易年月"].astype(str)
 df["西元年"] = df["交易年月"].str[:4]
+# 再次確保過濾掉 113 年以前資料（含手動上傳 Excel 時）
+df = df[~(df["西元年"].str.isdigit() & (df["西元年"].astype(int, errors="ignore") < 2025))].copy() if df["西元年"].str.isdigit().any() else df
 df["民國年"] = df["西元年"].apply(lambda x: f"{int(x)-1911}年" if x.isdigit() else "其他")
 df["月份"] = df["交易年月"].str[5:7].apply(lambda x: f"{int(x)}月" if x.isdigit() else "其他")
 def get_quarter(ym):
@@ -275,7 +286,7 @@ def get_quarter(ym):
     return "其他"
 df["季別"] = df["交易年月"].apply(get_quarter)
 
-# --- 1. 側邊欄：行政區 ＋ 年份 ＋ 季別 ＋ 月份 連動篩選 ---
+# --- 側邊欄：行政區 ＋ 年份 ＋ 季別 ＋ 月份 連動篩選 ---
 with st.sidebar:
     st.divider()
     st.markdown("### 區域與時間篩選")
@@ -284,7 +295,7 @@ with st.sidebar:
     if selected_dists:
         df = df[df["行政區"].isin(selected_dists)]
 
-    years = sorted(df["民國年"].dropna().unique().tolist())
+    years = sorted([y for y in df["民國年"].dropna().unique().tolist() if y != "其他"])
     sel_years = st.multiselect("年份（民國）", years, default=years)
     if sel_years:
         df = df[df["民國年"].isin(sel_years)]
@@ -299,15 +310,14 @@ with st.sidebar:
     if sel_months:
         df = df[df["月份"].isin(sel_months)]
 
-# 頂部搜尋列（多出「全區成交總覽」選項）
-col_logo, col_search = st.columns([1.3, 3.7])
+# 頂部標題與搜尋列
+col_logo, col_search = st.columns([2.2, 2.8])
 with col_logo:
-    st.markdown("### 🏢 雙北實登｜代銷版")
+    st.markdown("### 甲桂林廣告雙北實登｜業主報告版")
 with col_search:
     all_projects = ["📊 【全區成交總覽】"] + sorted(df["建案名稱"].dropna().unique().tolist())
     selected_case = st.selectbox("選擇模式或建案", all_projects, label_visibility="collapsed")
 
-# 判斷目前看「全區總覽」還是「單一建案」
 is_area_view = (selected_case == "📊 【全區成交總覽】")
 case_all = df.copy() if is_area_view else df[df["建案名稱"] == selected_case].copy()
 case_df = case_all.copy()
@@ -336,7 +346,7 @@ dist_label = "、".join(selected_dists) if selected_dists else "雙北全區"
 display_title = f"{dist_label}｜全區成交總覽" if is_area_view else selected_case
 district = dist_label if is_area_view else (case_all["行政區"].iloc[0] if "行政區" in case_all.columns and len(case_all) > 0 else "")
 
-# --- 3. 分頁名稱改為：概覽 / 交易記錄 / 銷控表 / 地產新聞 ---
+# --- 分頁：概覽 / 交易記錄 / 銷控表 / 地產新聞 ---
 tab1, tab2, tab3, tab4 = st.tabs(["概覽", "交易記錄", "銷控表", "地產新聞"])
 
 with tab1:
@@ -404,7 +414,6 @@ with tab1:
     )
     st.plotly_chart(fig, use_container_width=True)
 
-    # 如果是「全區成交總覽」，顯示各建案排行榜表格；如果是「單一建案」，直接顯示簡報式基本資料
     st.divider()
     if is_area_view:
         st.markdown(f"#### {dist_label}｜各建案成交統計總表")
@@ -443,12 +452,11 @@ with tab2:
     st.dataframe(case_df, use_container_width=True, hide_index=True)
 
 with tab3:
-    # --- 3. 銷控表（解決內政部預售檔門牌只有路名導致擠成一欄的問題）---
     st.markdown(f"#### {display_title}｜銷控表")
     if is_area_view:
-        st.info("請在上方搜尋列選擇「單一建案」，即可檢視該建案的樓層×戶別銷控表。")
+        st.info("請在上方搜尋列選擇「單一建案」，即可檢視該建案的樓層×戶號銷控表。")
     elif n_filtered > 0:
-        st.caption("紅字粗體代表 2026（115年）成交，黑字代表往年成交；若資料含「戶別」欄位將自動顯示 A1/A2，否則自動依「坪數與格局」分欄呈現。")
+        st.caption("紅字粗體代表 2026（115年）成交，黑字代表 2025（114年）成交；優先抓取內政部「棟及號」作為戶號，若無資料則自動依門牌號或坪數格局分欄。")
         pivot_src = case_df.copy()
 
         def parse_floor_num(f_str):
@@ -468,13 +476,14 @@ with tab3:
 
         pivot_src["樓層數"] = pivot_src["樓層"].apply(parse_floor_num)
 
-        # 自動判定橫軸欄位
-        if "戶別" in pivot_src.columns and pivot_src["戶別"].notna().any():
-            pivot_src["橫軸戶別"] = pivot_src["戶別"].astype(str)
+        # 優先讀取「戶別」或內政部「棟及號（戶號）」欄位
+        if "戶別" in pivot_src.columns and pivot_src["戶別"].astype(str).str.strip().replace("nan", "").ne("").any():
+            pivot_src["橫軸戶別"] = pivot_src["戶別"].astype(str).str.strip()
+        elif "戶號" in pivot_src.columns and pivot_src["戶號"].astype(str).str.strip().replace("nan", "").ne("").any():
+            pivot_src["橫軸戶別"] = pivot_src["戶號"].astype(str).str.strip()
         elif pivot_src["門牌"].astype(str).str.contains(r"\d+號").any():
             pivot_src["橫軸戶別"] = pivot_src["門牌"].apply(lambda a: re.search(r"(\d+號)", str(a)).group(1) if re.search(r"(\d+號)", str(a)) else str(a)[-4:])
         else:
-            # 預售屋無正式門牌號時，以「格局 + 建坪四捨五入至整數」分欄，避免全部擠在路名一欄
             pivot_src["橫軸戶別"] = pivot_src.apply(
                 lambda r: f"{str(r.get('格局','')).replace('0廳','')} ({r['建坪']:.0f}坪)" if pd.notna(r['建坪']) else "一般戶",
                 axis=1
@@ -484,7 +493,7 @@ with tab3:
         max_f = int(pivot_src["樓層數"].max()) if pivot_src["樓層數"].max() > 0 else 15
 
         html = ['<div class="matrix-wrap"><table class="sales-matrix">']
-        html.append('<thead><tr><th>樓層＼戶別</th>')
+        html.append('<thead><tr><th>樓層＼戶號</th>')
         for u in units:
             html.append(f'<th>{u}</th>')
         html.append('</tr>')
@@ -545,7 +554,7 @@ with tab3:
     with st.form("correction_form"):
         c1, c2 = st.columns(2)
         editor = c1.text_input("修改人員")
-        addr = c2.text_input("門牌 / 戶別")
+        addr = c2.text_input("門牌 / 戶號")
         note_text = st.text_area("修正內容（例如：含裝潢、露台戶補記）")
         if st.form_submit_button("💾 送出紀錄"):
             if editor and note_text:
@@ -554,7 +563,6 @@ with tab3:
                 st.error("請填寫修改人員與修正內容。")
 
 with tab4:
-    # --- 2. 地產新聞（移除預售屋與實價登錄，新增與台灣房市相關的國際新聞）---
     st.markdown("#### 地產與國際宏觀房市新聞")
     case_search_label = "搜尋「雙北建案」相關新聞" if is_area_view else f"搜尋「{selected_case}」相關新聞"
     news_topic = st.radio(
