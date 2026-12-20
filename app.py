@@ -864,7 +864,55 @@ def build_spec_from_moi(case_df, district, first_ym, latest_ym):
     }, max_total_floor
 
 
-def build_styled_excel(case_name, pivot_src, units, bldg_groups, bldg_color_map, max_f, case_df):
+def run_data_audit(case_df, backup_spec, matched_lic, max_tf):
+    """三向交叉比對與離群值稽核（實登 × 176351 備查 × 建照/使照）"""
+    issues = []
+    audit_df = case_df.copy()
+    if audit_df.empty:
+        return audit_df, issues
+
+    park_mismatch = ((audit_df["車位價(萬)"] > 0) & (audit_df["車位坪"] <= 0)) | (
+        (audit_df["車位價(萬)"] <= 0) & (audit_df["車位坪"] > 0)
+    )
+    med_u = audit_df["扣車位單價"].median()
+    if pd.notna(med_u) and med_u > 0:
+        is_outlier = (audit_df["扣車位單價"] < med_u * 0.6) | (audit_df["扣車位單價"] > med_u * 1.5)
+    else:
+        is_outlier = pd.Series(False, index=audit_df.index)
+
+    flags = []
+    for idx in audit_df.index:
+        row_flags = []
+        if bool(park_mismatch.loc[idx]):
+            row_flags.append("車位異常")
+        if bool(is_outlier.loc[idx]):
+            row_flags.append("單價離群")
+        flags.append(";".join(row_flags))
+    audit_df["稽核旗標"] = flags
+
+    if int(park_mismatch.sum()) > 0:
+        issues.append(f"車位價／坪數不匹配：{int(park_mismatch.sum())} 筆")
+    if int(is_outlier.sum()) > 0:
+        issues.append(f"單價離群（偏離中位數 >40%）：{int(is_outlier.sum())} 筆")
+
+    if matched_lic and matched_lic.get("number_of_stories"):
+        lic_f = parse_floor_num(matched_lic.get("number_of_stories"))
+        if lic_f > 0 and max_tf > 0 and abs(lic_f - max_tf) > 1:
+            issues.append(f"樓層差異：實登最高 {max_tf}F vs 執照 {lic_f}F")
+
+    if backup_spec and backup_spec.get("棟戶規劃"):
+        m_cnt = re.search(r"(\d+)", str(backup_spec["棟戶規劃"]))
+        if m_cnt:
+            ref_units = int(m_cnt.group(1))
+            if ref_units > 0 and len(audit_df) > ref_units:
+                issues.append(f"戶數異常：實登 {len(audit_df)} 筆大於備查 {ref_units} 戶（疑有重複或轉手）")
+
+    return audit_df, issues
+
+
+def build_styled_excel(
+    case_name, pivot_src, units, bldg_groups, bldg_color_map, max_f, case_df, audit_issues=None
+):
     wb = Workbook()
     ws = wb.active
     ws.title = "銷控表"
@@ -961,6 +1009,7 @@ def build_styled_excel(case_name, pivot_src, units, bldg_groups, bldg_color_map,
     for idx in range(len(units)):
         ws.column_dimensions[get_column_letter(idx + 2)].width = 12.5
     ws.freeze_panes = "B5"
+
     ws2 = wb.create_sheet("交易明細")
     cols = list(case_df.columns)
     for c_idx, c_name in enumerate(cols, start=1):
@@ -973,6 +1022,25 @@ def build_styled_excel(case_name, pivot_src, units, bldg_groups, bldg_color_map,
             ws2.cell(row=r_idx, column=c_idx, value=v).font = Font(name="Microsoft JhengHei", size=9)
     for c_idx in range(1, len(cols) + 1):
         ws2.column_dimensions[get_column_letter(c_idx)].width = 14
+
+    ws3 = wb.create_sheet("稽核與來源紀錄")
+    park_series = case_df[case_df["車位價(萬)"] > 0]["車位價(萬)"] if len(case_df) > 0 else pd.Series(dtype=float)
+    audit_summary_text = "；".join(audit_issues) if audit_issues else "通過（無異常）"
+    audit_rows = [
+        ("匯出時間", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        ("建案／模式", case_name),
+        ("有效筆數", len(case_df)),
+        ("平均單價（扣車位）", f"{case_df['扣車位單價'].mean():.2f} 萬/坪" if len(case_df) > 0 else "-"),
+        ("車位均價", f"{park_series.mean():.1f} 萬" if len(park_series) > 0 else "-"),
+        ("三向對帳結果", audit_summary_text),
+        ("資料來源", "內政部實價登錄 + 176351 預售備查 + 雙北建照/使照 + 人工/AI覆寫"),
+    ]
+    for idx, (k, v) in enumerate(audit_rows, start=1):
+        ws3.cell(row=idx, column=1, value=k).font = Font(name="Microsoft JhengHei", size=10, bold=True)
+        ws3.cell(row=idx, column=2, value=v).font = Font(name="Microsoft JhengHei", size=10)
+    ws3.column_dimensions["A"].width = 22
+    ws3.column_dimensions["B"].width = 64
+
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -1359,6 +1427,9 @@ district = (
 
 tab1, tab2, tab3, tab4 = st.tabs(["戰情總覽", "交易明細", "地產新聞", "AI 報告輔助"])
 
+audit_df = case_df.copy()
+audit_issues = []
+
 with tab1:
     row1_left, row1_right = st.columns([1.15, 0.85] if T["editorial"] else [1.05, 1.05], gap="medium")
 
@@ -1498,6 +1569,45 @@ with tab1:
                 ).add_to(m)
             st_folium(m, width=None, height=440, key=f"area_map_{deal_mode}", returned_objects=[])
             st.caption(f"已定位 {len(markers_data)} / {min(len(proj_stats), 60)} 個標的（未命中者將不標示）。")
+
+            with st.expander("⚔️ 多案競品 PK 矩陣（一次勾選 2～6 案並排比較）", expanded=False):
+                pk_candidates = sorted(df["建案名稱"].dropna().unique().tolist())
+                pk_selected = st.multiselect(
+                    "選擇要 PK 的建案",
+                    pk_candidates,
+                    max_selections=6,
+                    key=f"pk_sel_{deal_mode}",
+                )
+                if len(pk_selected) >= 2:
+                    pk_rows = []
+                    for name in pk_selected:
+                        sub = df[df["建案名稱"] == name].copy()
+                        if exclude_bad and "是否排除" in sub.columns:
+                            sub = sub[sub["是否排除"] != "是"]
+                        if exclude_special and "備註" in sub.columns:
+                            sub = sub[~sub["備註"].astype(str).str.contains("露|特|裝", na=False)]
+                        span = calc_months_span(sub["交易年月"])
+                        pk_park = sub[sub["車位價(萬)"] > 0]["車位價(萬)"]
+                        pk_rows.append({
+                            "建案名稱": name,
+                            "成交筆數": len(sub),
+                            "平均單價(萬/坪)": round(sub["扣車位單價"].mean(), 2) if len(sub) > 0 else 0,
+                            "單價區間": (
+                                f"{sub['扣車位單價'].min():.1f}–{sub['扣車位單價'].max():.1f}"
+                                if len(sub) > 0
+                                else "-"
+                            ),
+                            "平均總價(萬)": round(sub["總價(萬)"].mean(), 0) if len(sub) > 0 else 0,
+                            "車位均價(萬)": round(pk_park.mean(), 0) if len(pk_park) > 0 else "-",
+                            "月均去化(戶/月)": round(len(sub) / span, 2) if len(sub) > 0 else 0,
+                        })
+                    pk_df = pd.DataFrame(pk_rows)
+                    base_price = pk_df["平均單價(萬/坪)"].mean()
+                    if base_price and base_price > 0:
+                        pk_df["相對均價差(%)"] = ((pk_df["平均單價(萬/坪)"] / base_price - 1) * 100).round(1)
+                    else:
+                        pk_df["相對均價差(%)"] = 0.0
+                    st.dataframe(pk_df, use_container_width=True, hide_index=True)
     else:
         row2_left, row2_right = st.columns(
             [1.15, 0.85] if T["editorial"] else [0.92, 1.28], gap="medium"
@@ -1515,6 +1625,12 @@ with tab1:
                     tpe_lic_df if is_tpe else ntpc_lic_df,
                     lic_map,
                 )
+                audit_df, audit_issues = run_data_audit(case_df, backup_spec, matched_lic, max_tf)
+                if audit_issues:
+                    st.warning("⚠️ 資料稽核提醒：\n- " + "\n- ".join(audit_issues))
+                else:
+                    st.caption("✅ 三向對帳通過：目前無車位異常、無極端離群值、樓層與戶數無衝突。")
+
                 spec_overrides = load_json_cache(SPEC_OVERRIDE_FILE)
                 ov = spec_overrides.get(norm_selected_case) or spec_overrides.get(selected_case, {})
                 area_by_room = []
@@ -1836,7 +1952,14 @@ with tab1:
                         st.download_button(
                             "📥 匯出同款 Excel",
                             data=build_styled_excel(
-                                f"{selected_case}_{deal_mode}", pivot_src, units, bldg_groups, bldg_color_map, max_f, case_df
+                                f"{selected_case}_{deal_mode}",
+                                pivot_src,
+                                units,
+                                bldg_groups,
+                                bldg_color_map,
+                                max_f,
+                                audit_df,
+                                audit_issues=audit_issues,
                             ),
                             file_name=f"{selected_case}_{deal_mode}_銷控表.xlsx",
                             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1871,7 +1994,7 @@ with tab1:
                     st.markdown("".join(html), unsafe_allow_html=True)
 
 with tab2:
-    st.dataframe(case_df, use_container_width=True, hide_index=True)
+    st.dataframe(audit_df, use_container_width=True, hide_index=True)
 
 with tab3:
     st.markdown("#### 地產與國際宏觀房市新聞")
