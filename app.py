@@ -11,6 +11,9 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 from google import genai
 from google.genai import types
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.utils import get_column_letter
 
 # --- 網頁設定 ---
 st.set_page_config(page_title="甲桂林廣告雙北實登｜業主報告版", layout="wide")
@@ -20,16 +23,13 @@ CACHE_FILE = "moi_dual_taipei_cache.pkl"
 # --- 自訂 CSS：建築簡報風 / 暖白 Bento-Grid / 修正頂部被遮擋 ---
 st.markdown("""
 <style>
-    /* 全局暖白背景與字體 */
     .stApp { background-color: #F7F6F2; color: #1E293B; }
     header[data-testid="stHeader"] { background: transparent; }
     .block-container { padding-top: 4.5rem; padding-bottom: 2.5rem; max-width: 1360px; }
 
-    /* 頂部品牌列 */
     .brand-title { font-size: 1.35rem; font-weight: 800; color: #1E293B; letter-spacing: 0.02em; margin: 0; }
     .brand-sub { font-size: 0.72rem; font-weight: 600; color: #B89758; letter-spacing: 0.14em; text-transform: uppercase; margin-top: 2px; }
 
-    /* Bento 卡片 */
     .bento-card {
         background: #FFFFFF; border: 1px solid #E5E2D9; border-radius: 16px;
         padding: 22px 26px; box-shadow: 0 2px 10px rgba(30, 41, 59, 0.03);
@@ -48,7 +48,6 @@ st.markdown("""
     .hero-speed-num { font-size: 2.1rem; font-weight: 800; color: #1E293B; line-height: 1; }
     .hero-speed-unit { font-size: 0.9rem; font-weight: 600; color: #475569; margin-left: 4px; }
 
-    /* 次要 4 小卡 */
     .mini-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 8px; }
     .mini-chip {
         background: #FAF9F6; border: 1px solid #EAE6DC; border-radius: 10px;
@@ -58,12 +57,10 @@ st.markdown("""
     .mini-val { font-size: 1.02rem; font-weight: 800; color: #1E293B; }
     .mini-unit { font-size: 0.74rem; font-weight: 500; color: #64748B; margin-left: 2px; }
 
-    /* Tabs 美化 */
     .stTabs [data-baseweb="tab-list"] { gap: 22px; border-bottom: 1px solid #E2DFD5; margin-bottom: 12px; }
     .stTabs [data-baseweb="tab"] { font-size: 0.95rem; font-weight: 600; color: #64748B; padding-bottom: 8px; }
     .stTabs [aria-selected="true"] { color: #1E293B !important; border-bottom: 2px solid #B89758 !important; }
 
-    /* 銷控矩陣表 */
     .matrix-wrap { overflow-x: auto; border: 1px solid #DDD8CC; border-radius: 10px; margin-top: 8px; background: #FFFFFF; }
     table.sales-matrix { width: 100%; border-collapse: collapse; font-size: 0.82rem; text-align: center; }
     table.sales-matrix th {
@@ -82,7 +79,6 @@ st.markdown("""
     .price-2026 { color: #B91C1C; font-weight: 700; }
     .price-old { color: #1E293B; font-weight: 600; }
 
-    /* 新聞卡片 */
     .news-card {
         border: 1px solid #E5E2D9; border-radius: 12px; padding: 14px 18px;
         margin-bottom: 10px; background: #FFFFFF;
@@ -93,11 +89,9 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# --- 讀取 Secrets（新版 google-genai Client）---
 GEMINI_API_KEY = st.secrets.get("GEMINI_API_KEY", "")
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
-# --- 民國年月轉西元 YYYY-MM ---
 def format_ym(raw_date_str):
     s = re.sub(r"\D", "", str(raw_date_str))
     if len(s) >= 5:
@@ -139,7 +133,7 @@ def get_building_group(unit_label):
 def natural_sort_key(s):
     return [int(text) if text.isdigit() else text.lower() for text in re.split(r"(\d+)", str(s))]
 
-# 柔和暖石色系分棟表頭
+# 柔和暖石色系分棟表頭（網頁與 Excel 共用）
 BLDG_PALETTE = [
     "#F3F1EC",  # 暖石白
     "#EFE7DA",  # 淺香檳
@@ -169,7 +163,138 @@ def fetch_real_estate_news(query, max_items=15):
     except Exception:
         return []
 
-# --- 使用新版 google-genai 啟用真正的 Google 聯網搜尋抓取建案規格表 ---
+# --- 產生與網頁 100% 一致樣式的 Excel 銷控表 ---
+def build_styled_excel(case_name, pivot_src, units, bldg_groups, bldg_color_map, max_f, case_df):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "銷控表"
+    ws.views.sheetView[0].showGridLines = False
+
+    thin_side = Side(style="thin", color="E5E2D9")
+    med_dark = Side(style="medium", color="334155")
+    font_header = Font(name="Microsoft JhengHei", size=10, bold=True, color="1E293B")
+    font_sub = Font(name="Microsoft JhengHei", size=9, bold=False, color="475569")
+    font_floor = Font(name="Microsoft JhengHei", size=10, bold=True, color="1E293B")
+    font_2026 = Font(name="Microsoft JhengHei", size=9, bold=True, color="B91C1C")
+    font_old = Font(name="Microsoft JhengHei", size=9, bold=True, color="1E293B")
+    fill_left = PatternFill("solid", fgColor="FAF9F6")
+    center_align = Alignment(horizontal="center", vertical="center")
+
+    # 標題列（第 1 列）
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(units) + 1)
+    title_cell = ws.cell(row=1, column=1, value=f"{case_name}｜樓層戶別銷控矩陣（紅字：115年成交 / 黑字：114年成交）")
+    title_cell.font = Font(name="Microsoft JhengHei", size=12, bold=True, color="1E293B")
+    title_cell.alignment = Alignment(horizontal="left", vertical="center")
+    ws.row_dimensions[1].height = 28
+
+    # 表頭前三列：戶號、平均建坪、平均總價（第 2–4 列）
+    header_rows = [
+        (2, "樓層＼戶別", font_header, 24),
+        (3, "平均建坪", font_sub, 20),
+        (4, "平均總價", font_sub, 20),
+    ]
+    for r_idx, label, fnt, h in header_rows:
+        ws.row_dimensions[r_idx].height = h
+        c0 = ws.cell(row=r_idx, column=1, value=label)
+        c0.font = fnt
+        c0.fill = fill_left
+        c0.alignment = center_align
+        c0.border = Border(
+            left=med_dark, right=med_dark,
+            top=med_dark if r_idx == 2 else thin_side,
+            bottom=med_dark if r_idx == 4 else thin_side,
+        )
+
+    for idx, u in enumerate(units):
+        col = idx + 2
+        hex_bg = bldg_color_map[bldg_groups[idx]].lstrip("#")
+        fill_bldg = PatternFill("solid", fgColor=hex_bg)
+        is_sep = (idx > 0 and bldg_groups[idx] != bldg_groups[idx - 1])
+        is_last = (idx == len(units) - 1)
+
+        avg_a = pivot_src[pivot_src["橫軸戶別"] == u]["建坪"].mean()
+        avg_t = pivot_src[pivot_src["橫軸戶別"] == u]["總價(萬)"].mean()
+        vals = [
+            u,
+            f"{avg_a:.1f}坪" if pd.notna(avg_a) else "-",
+            f"{avg_t:,.0f}萬" if pd.notna(avg_t) else "-",
+        ]
+        for offset, val in enumerate(vals):
+            r_idx = 2 + offset
+            cell = ws.cell(row=r_idx, column=col, value=val)
+            cell.font = font_header if offset == 0 else font_sub
+            cell.fill = fill_bldg
+            cell.alignment = center_align
+            cell.border = Border(
+                left=med_dark if is_sep else thin_side,
+                right=med_dark if is_last else thin_side,
+                top=med_dark if r_idx == 2 else thin_side,
+                bottom=med_dark if r_idx == 4 else thin_side,
+            )
+
+    # 樓層資料列（第 5 列起）
+    cur_row = 5
+    for f in range(max_f, 0, -1):
+        ws.row_dimensions[cur_row].height = 20
+        cf = ws.cell(row=cur_row, column=1, value=f"{f}F")
+        cf.font = font_floor
+        cf.fill = fill_left
+        cf.alignment = center_align
+        cf.border = Border(
+            left=med_dark, right=med_dark,
+            top=thin_side,
+            bottom=med_dark if f == 1 else thin_side,
+        )
+
+        for idx, u in enumerate(units):
+            col = idx + 2
+            is_sep = (idx > 0 and bldg_groups[idx] != bldg_groups[idx - 1])
+            is_last = (idx == len(units) - 1)
+            sub = pivot_src[(pivot_src["樓層數"] == f) & (pivot_src["橫軸戶別"] == u)].sort_values("交易年月", ascending=False)
+            cell = ws.cell(row=cur_row, column=col)
+            if len(sub) > 0:
+                row = sub.iloc[0]
+                unit_p = row["扣車位單價"]
+                ym = str(row["交易年月"])
+                note = str(row.get("備註", "")) if pd.notna(row.get("備註")) else ""
+                tags = [f"({t})" for t in ["露", "特", "裝"] if t in note]
+                if len(sub) > 1:
+                    tags.append("(重)")
+                cell.value = f"{unit_p:.2f}萬{''.join(tags[:2])}"
+                cell.font = font_2026 if ("2026" in ym or "115" in ym) else font_old
+            cell.alignment = center_align
+            cell.border = Border(
+                left=med_dark if is_sep else thin_side,
+                right=med_dark if is_last else thin_side,
+                top=thin_side,
+                bottom=med_dark if f == 1 else thin_side,
+            )
+        cur_row += 1
+
+    # 欄寬與凍結窗格
+    ws.column_dimensions["A"].width = 13
+    for idx in range(len(units)):
+        ws.column_dimensions[get_column_letter(idx + 2)].width = 12.5
+    ws.freeze_panes = "B5"
+
+    # 第二分頁：交易明細
+    ws2 = wb.create_sheet("交易明細")
+    cols = list(case_df.columns)
+    for c_idx, c_name in enumerate(cols, start=1):
+        hc = ws2.cell(row=1, column=c_idx, value=c_name)
+        hc.font = Font(name="Microsoft JhengHei", size=10, bold=True, color="FFFFFF")
+        hc.fill = PatternFill("solid", fgColor="1E293B")
+        hc.alignment = center_align
+    for r_idx, row_vals in enumerate(case_df.itertuples(index=False), start=2):
+        for c_idx, v in enumerate(row_vals, start=1):
+            ws2.cell(row=r_idx, column=c_idx, value=v).font = Font(name="Microsoft JhengHei", size=9)
+    for c_idx in range(1, len(cols) + 1):
+        ws2.column_dimensions[get_column_letter(c_idx)].width = 14
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
 @st.cache_data(ttl=86400)
 def get_ai_basic_info(case_name, dist, first_ym, deal_summary_str):
     if not client:
@@ -374,7 +499,6 @@ if exclude_bad and "是否排除" in case_df.columns:
 if exclude_special and "備註" in case_df.columns:
     case_df = case_df[~case_df["備註"].astype(str).str.contains("露|特|裝", na=False)]
 
-# 核心指標計算
 n_filtered = len(case_df)
 avg_unit = case_df["扣車位單價"].mean() if n_filtered > 0 else 0
 min_unit = case_df["扣車位單價"].min() if n_filtered > 0 else 0
@@ -396,7 +520,6 @@ dist_label = "、".join(selected_dists) if selected_dists else "雙北全區"
 display_title = f"{dist_label}｜全區成交總覽" if is_area_view else selected_case
 district = dist_label if is_area_view else (case_all["行政區"].iloc[0] if "行政區" in case_all.columns and len(case_all) > 0 else "")
 
-# --- 分頁：戰情總覽（Bento-Grid） / 交易明細 / 地產新聞 / AI 報告輔助 ---
 tab1, tab2, tab3, tab4 = st.tabs(["戰情總覽", "交易明細", "地產新聞", "AI 報告輔助"])
 
 with tab1:
@@ -511,16 +634,25 @@ with tab1:
         with row2_left:
             with st.container(border=True):
                 st.markdown("**建案基本資料與個案特色**")
-                if not client:
-                    st.warning("請至 Streamlit Secrets 設定 `GEMINI_API_KEY` 以啟用 Google 聯網搜尋。")
+                info_key = f"basic_info_{selected_case}"
+                if st.button("🔍 查詢 / 更新建案基本資料", use_container_width=True):
+                    if not client:
+                        st.warning("請至 Streamlit Secrets 設定 `GEMINI_API_KEY`。")
+                    else:
+                        deal_str = f"實登 {n_filtered} 筆，均價 {avg_unit:.1f} 萬/坪{park_str}"
+                        with st.spinner("透過 Google 搜尋比對建案規格表中..."):
+                            try:
+                                st.session_state[info_key] = get_ai_basic_info(selected_case, district, first_ym, deal_str)
+                            except Exception as e:
+                                err_msg = str(e)
+                                if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg:
+                                    st.warning("Gemini API 免費額度已達上限（429），請稍後再試，或至 Google AI Studio 綁定帳單。")
+                                else:
+                                    st.error(f"載入失敗：{err_msg}")
+                if info_key in st.session_state:
+                    st.markdown(st.session_state[info_key])
                 else:
-                    deal_str = f"實登 {n_filtered} 筆，均價 {avg_unit:.1f} 萬/坪{park_str}"
-                    with st.spinner("透過 Google 搜尋比對建案規格表中..."):
-                        try:
-                            info_md = get_ai_basic_info(selected_case, district, first_ym, deal_str)
-                            st.markdown(info_md)
-                        except Exception as e:
-                            st.error(f"載入失敗：{e}")
+                    st.caption("為避免耗盡免費 API 額度，已改為點擊上方按鈕後才查詢。")
                 search_q = urllib.parse.quote(f"{selected_case} 樂居 建案")
                 st.link_button("🔍 外部網站核對原案", f"https://www.google.com/search?q={search_q}", use_container_width=True)
 
@@ -563,21 +695,12 @@ with tab1:
                     bldg_color_map = {b: BLDG_PALETTE[i % len(BLDG_PALETTE)] for i, b in enumerate(unique_bldgs)}
                     max_f = int(pivot_src["樓層數"].max()) if pivot_src["樓層數"].max() > 0 else 15
 
-                    # Excel 匯出
-                    export_dict = {"樓層": [f"{f}F" for f in range(max_f, 0, -1)]}
-                    for u in units:
-                        export_dict[u] = [
-                            round(pivot_src[(pivot_src["樓層數"] == f) & (pivot_src["橫軸戶別"] == u)].sort_values("交易年月", ascending=False).iloc[0]["扣車位單價"], 2)
-                            if len(pivot_src[(pivot_src["樓層數"] == f) & (pivot_src["橫軸戶別"] == u)]) > 0 else None
-                            for f in range(max_f, 0, -1)
-                        ]
-                    excel_buf = io.BytesIO()
-                    with pd.ExcelWriter(excel_buf, engine="openpyxl") as writer:
-                        pd.DataFrame(export_dict).to_excel(writer, index=False, sheet_name="銷控表")
-                        case_df.to_excel(writer, index=False, sheet_name="交易明細")
+                    excel_bytes = build_styled_excel(
+                        selected_case, pivot_src, units, bldg_groups, bldg_color_map, max_f, case_df
+                    )
                     with m_dl:
                         st.download_button(
-                            "📥 匯出 Excel", data=excel_buf.getvalue(),
+                            "📥 匯出同款 Excel", data=excel_bytes,
                             file_name=f"{selected_case}_銷控表.xlsx",
                             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             use_container_width=True
@@ -618,7 +741,8 @@ with tab1:
                                 tags = [f"({t})" for t in ["露", "特", "裝"] if t in note]
                                 if len(sub) > 1: tags.append("(重)")
                                 cls = "price-2026" if ("2026" in ym or "115" in ym) else "price-old"
-                                html.append(f'<td class="{cls} {sep_cls}".strip()>{unit_p:.2f}萬{"".join(tags[:2])}</td>')
+                                full_cls = f"{cls} {sep_cls}".strip()
+                                html.append(f'<td class="{full_cls}">{unit_p:.2f}萬{"".join(tags[:2])}</td>')
                             else:
                                 td_cls = f' class="{sep_cls}"' if sep_cls else ''
                                 html.append(f'<td{td_cls}></td>')
@@ -666,34 +790,46 @@ with tab4:
                 st.warning("請先在 Streamlit Secrets 設定 GEMINI_API_KEY。")
             else:
                 with st.spinner("撰寫中..."):
-                    prompt = f"""
-                    你是甲桂林廣告資深代銷企劃，請根據以下實登數據撰寫 120–150 字簡報摘要，語氣內斂精準、不喊口號：
-                    - 標的：{display_title}（{district}）
-                    - 成交筆數：{n_filtered} 筆（月均去化 {avg_monthly_sales:.1f} 戶/月），最新紀錄：{latest_ym}
-                    - 平均單價：{avg_unit:.1f} 萬/坪（區間 {min_unit:.1f}–{max_unit:.1f}）
-                    - 平均總價：{avg_total:,.0f} 萬，車位均價：{park_chip} 萬，成交總額：{sum_billion:.2f} 億
-                    """
-                    res = client.models.generate_content(
-                        model="gemini-3.5-flash-lite",
-                        contents=prompt,
-                    )
-                    st.success(res.text)
+                    try:
+                        prompt = f"""
+                        你是甲桂林廣告資深代銷企劃，請根據以下實登數據撰寫 120–150 字簡報摘要，語氣內斂精準、不喊口號：
+                        - 標的：{display_title}（{district}）
+                        - 成交筆數：{n_filtered} 筆（月均去化 {avg_monthly_sales:.1f} 戶/月），最新紀錄：{latest_ym}
+                        - 平均單價：{avg_unit:.1f} 萬/坪（區間 {min_unit:.1f}–{max_unit:.1f}）
+                        - 平均總價：{avg_total:,.0f} 萬，車位均價：{park_chip} 萬，成交總額：{sum_billion:.2f} 億
+                        """
+                        res = client.models.generate_content(
+                            model="gemini-3.5-flash-lite",
+                            contents=prompt,
+                        )
+                        st.success(res.text)
+                    except Exception as e:
+                        if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
+                            st.warning("Gemini API 免費額度已達上限（429），請稍後再試。")
+                        else:
+                            st.error(f"生成失敗：{e}")
     with c2:
         if st.button("📝 一鍵生成業主週報判讀與策略建議", use_container_width=True):
             if not client:
                 st.warning("請先在 Streamlit Secrets 設定 GEMINI_API_KEY。")
             else:
                 with st.spinner("結合最新新聞撰寫中..."):
-                    top_news = fetch_real_estate_news("台北 新北 房市 央行", max_items=3)
-                    news_str = "；".join([n["title"] for n in top_news]) if top_news else "無最新新聞"
-                    prompt = f"""
-                    你是甲桂林廣告專案主管，請撰寫一段放在業主週報結尾的「市場判讀與價格策略建議」（約 180–220 字），語氣沉穩客觀、不喊銷售口號：
-                    - 標的：{display_title}（{district}）
-                    - 表現：{n_filtered} 筆、均價 {avg_unit:.1f} 萬/坪、月均去化 {avg_monthly_sales:.1f} 戶/月
-                    - 近期新聞：{news_str}
-                    """
-                    res = client.models.generate_content(
-                        model="gemini-3.5-flash-lite",
-                        contents=prompt,
-                    )
-                    st.info(res.text)
+                    try:
+                        top_news = fetch_real_estate_news("台北 新北 房市 央行", max_items=3)
+                        news_str = "；".join([n["title"] for n in top_news]) if top_news else "無最新新聞"
+                        prompt = f"""
+                        你是甲桂林廣告專案主管，請撰寫一段放在業主週報結尾的「市場判讀與價格策略建議」（約 180–220 字），語氣沉穩客觀、不喊銷售口號：
+                        - 標的：{display_title}（{district}）
+                        - 表現：{n_filtered} 筆、均價 {avg_unit:.1f} 萬/坪、月均去化 {avg_monthly_sales:.1f} 戶/月
+                        - 近期新聞：{news_str}
+                        """
+                        res = client.models.generate_content(
+                            model="gemini-3.5-flash-lite",
+                            contents=prompt,
+                        )
+                        st.info(res.text)
+                    except Exception as e:
+                        if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
+                            st.warning("Gemini API 免費額度已達上限（429），請稍後再試。")
+                        else:
+                            st.error(f"生成失敗：{e}")
