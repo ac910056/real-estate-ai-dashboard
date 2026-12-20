@@ -528,7 +528,7 @@ def parse_moi_zip(content_bytes):
         if target_file not in z.namelist():
             continue
         with z.open(target_file) as f:
-            raw_df = pd.read_csv(f, skiprows=[1])
+            raw_df = pd.read_csv(f, skiprows=[1], engine="python", on_bad_lines="skip", encoding="utf-8-sig")
 
         for _, row in raw_df.iterrows():
             try:
