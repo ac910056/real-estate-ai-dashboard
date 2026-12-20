@@ -105,6 +105,15 @@ def format_ym(raw_date_str):
         return f"{roc_y + 1911}-{m}"
     return str(raw_date_str)[:7]
 
+# --- 清理戶號（移除 -07F、12F、號 等字樣，只留純戶號如 A1、A10）---
+def clean_unit_no(raw_unit):
+    if pd.isna(raw_unit):
+        return ""
+    u = str(raw_unit).strip()
+    u = re.sub(r"[-_ ]?\d+F?號?$", "", u)
+    u = u.replace("號", "").strip()
+    return u
+
 # --- 自動抓取 Google 新聞 RSS ---
 @st.cache_data(ttl=600)
 def fetch_real_estate_news(query):
@@ -125,7 +134,7 @@ def fetch_real_estate_news(query):
     except Exception:
         return []
 
-# --- AI 自動彙整建案基本資料（不含銷售率，推案時間由實登首筆代入）---
+# --- AI 自動彙整建案基本資料（已更新為 gemini-3.5-flash-lite）---
 @st.cache_data(ttl=3600)
 def get_ai_basic_info(case_name, dist, first_ym, deal_summary_str):
     info_prompt = f"""
@@ -151,10 +160,10 @@ def get_ai_basic_info(case_name, dist, first_ym, deal_summary_str):
     ➤ **個案特色**
     - （請列出 2～3 點該案或該生活圈最具代表性的交通、學區、商業或產品特色）
     """
-    res = genai.GenerativeModel("gemini-2.5-flash").generate_content(info_prompt)
+    res = genai.GenerativeModel("gemini-3.5-flash-lite").generate_content(info_prompt)
     return res.text
 
-# --- 解析並清洗內政部雙北 CSV（新增「棟及號」提取為「戶號」）---
+# --- 解析並清洗內政部雙北 CSV（含純戶號清洗與過濾 113 年以前資料）---
 def parse_moi_zip(content_bytes):
     z = zipfile.ZipFile(io.BytesIO(content_bytes))
     cleaned_rows = []
@@ -188,15 +197,15 @@ def parse_moi_zip(content_bytes):
                 is_excluded = "是" if ("解約" in note or ("商業" in main_use and "一層" in floor) or floor == "一層") else "否"
                 dist = f"{city_name}{str(row.get('鄉鎮市區', ''))}"
 
-                # 讀取內政部預售屋「棟及號」欄位作為戶號
-                unit_raw = str(row.get("棟及號", "")).strip() if pd.notna(row.get("棟及號")) else ""
+                # 讀取內政部預售屋「棟及號」欄位並清洗為純戶號
+                unit_clean = clean_unit_no(row.get("棟及號", ""))
 
                 cleaned_rows.append({
                     "建案名稱": str(row.get("建案名稱", row.get("鄉鎮市區", "未命名"))),
                     "行政區": dist,
                     "交易年月": ym_str,
                     "門牌": str(row.get("土地位置建物門牌", "")),
-                    "戶號": unit_raw,
+                    "戶號": unit_clean,
                     "樓層": floor,
                     "總價(萬)": round(total_price, 1),
                     "建坪": round(total_area, 2),
@@ -272,9 +281,11 @@ for col in ["總價(萬)", "建坪", "扣車位單價", "車位價(萬)"]:
     if col in df.columns:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
+if "戶號" in df.columns:
+    df["戶號"] = df["戶號"].apply(clean_unit_no)
+
 df["交易年月"] = df["交易年月"].astype(str)
 df["西元年"] = df["交易年月"].str[:4]
-# 再次確保過濾掉 113 年以前資料（含手動上傳 Excel 時）
 df = df[~(df["西元年"].str.isdigit() & (df["西元年"].astype(int, errors="ignore") < 2025))].copy() if df["西元年"].str.isdigit().any() else df
 df["民國年"] = df["西元年"].apply(lambda x: f"{int(x)-1911}年" if x.isdigit() else "其他")
 df["月份"] = df["交易年月"].str[5:7].apply(lambda x: f"{int(x)}月" if x.isdigit() else "其他")
@@ -456,7 +467,7 @@ with tab3:
     if is_area_view:
         st.info("請在上方搜尋列選擇「單一建案」，即可檢視該建案的樓層×戶號銷控表。")
     elif n_filtered > 0:
-        st.caption("紅字粗體代表 2026（115年）成交，黑字代表 2025（114年）成交；優先抓取內政部「棟及號」作為戶號，若無資料則自動依門牌號或坪數格局分欄。")
+        st.caption("紅字粗體代表 2026（115年）成交，黑字代表 2025（114年）成交；已自動剔除「棟及號」裡的樓層字樣，僅留純戶號垂直排列。")
         pivot_src = case_df.copy()
 
         def parse_floor_num(f_str):
@@ -476,11 +487,11 @@ with tab3:
 
         pivot_src["樓層數"] = pivot_src["樓層"].apply(parse_floor_num)
 
-        # 優先讀取「戶別」或內政部「棟及號（戶號）」欄位
+        # 優先讀取「戶別」或清洗後的純「戶號」欄位
         if "戶別" in pivot_src.columns and pivot_src["戶別"].astype(str).str.strip().replace("nan", "").ne("").any():
-            pivot_src["橫軸戶別"] = pivot_src["戶別"].astype(str).str.strip()
+            pivot_src["橫軸戶別"] = pivot_src["戶別"].apply(clean_unit_no)
         elif "戶號" in pivot_src.columns and pivot_src["戶號"].astype(str).str.strip().replace("nan", "").ne("").any():
-            pivot_src["橫軸戶別"] = pivot_src["戶號"].astype(str).str.strip()
+            pivot_src["橫軸戶別"] = pivot_src["戶號"].apply(clean_unit_no)
         elif pivot_src["門牌"].astype(str).str.contains(r"\d+號").any():
             pivot_src["橫軸戶別"] = pivot_src["門牌"].apply(lambda a: re.search(r"(\d+號)", str(a)).group(1) if re.search(r"(\d+號)", str(a)) else str(a)[-4:])
         else:
@@ -546,7 +557,7 @@ with tab3:
                 - 平均單價：{avg_unit:.1f} 萬/坪（區間 {min_unit:.1f}–{max_unit:.1f}）
                 - 平均總價：{avg_total:,.0f} 萬，成交總額：{sum_billion:.2f} 億
                 """
-                res = genai.GenerativeModel("gemini-2.5-flash").generate_content(prompt)
+                res = genai.GenerativeModel("gemini-3.5-flash-lite").generate_content(prompt)
                 st.success(res.text)
 
     st.divider()
