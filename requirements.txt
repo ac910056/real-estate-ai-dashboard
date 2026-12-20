@@ -4,3 +4,5 @@ plotly
 requests
 openpyxl
 google-genai
+folium
+streamlit-folium
