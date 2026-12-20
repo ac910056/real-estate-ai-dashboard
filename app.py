@@ -26,10 +26,14 @@ st.set_page_config(page_title="甲桂林廣告雙北實登｜業主報告版", l
 CACHE_FILE = "moi_dual_taipei_cache.pkl"
 NTPC_LIC_CACHE = "ntpc_licenses_cache.pkl"
 TPE_LIC_CACHE = "tpe_licenses_cache.pkl"
+PRESALE_BACKUP_CACHE = "presale_backup_cache.pkl"
 LIC_MAP_FILE = "license_map.json"
 GEO_CACHE_FILE = "geo_cache.json"
 SPEC_OVERRIDE_FILE = "case_spec_overrides.json"
 RESALE_CACHE_FILE = "resale_count_cache.json"
+ALIAS_MAP_FILE = "case_alias_map.json"
+
+MOI_176351_ZIP_URL = "https://plvr.land.moi.gov.tw/opendata/lvr_buildcasecsv.zip"
 
 NTPC_GEOVIEWER_URL = (
     "https://building-apply.publicwork.ntpc.gov.tw/geoViewer/geoViewAction.do?infopage=1&pas=I30"
@@ -281,20 +285,57 @@ _FULL_TO_HALF = str.maketrans(
 )
 
 
+def load_json_cache(path):
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+
+def save_json_cache(path, data):
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+ALIAS_MAP = load_json_cache(ALIAS_MAP_FILE)
+
+
 def normalize_case_name(name):
     s = str(name or "").strip().translate(_FULL_TO_HALF)
     s = re.sub(r"\s+", "", s)
-    return s if s else "未命名"
+    if not s:
+        return "未命名"
+    if s in ALIAS_MAP:
+        return str(ALIAS_MAP[s]).strip()
+    norm_alias = {
+        str(k).strip().translate(_FULL_TO_HALF).replace(" ", ""): str(v).strip()
+        for k, v in ALIAS_MAP.items()
+    }
+    return norm_alias.get(s, s)
 
 
 def extract_road_label(addr, dist):
-    """成屋無建案名稱時，以 行政區+路段 作為歸類名稱"""
     clean_a = str(addr or "").strip().translate(_FULL_TO_HALF)
     m = re.search(r"([^\s市縣區鄉鎮]{2,8}(?:路|街|大道|段))", clean_a)
     dist_short = str(dist).replace("台北市", "").replace("新北市", "")
     if m:
         return f"{dist_short}-{m.group(1)}"
     return f"{dist_short}-其他門牌"
+
+
+def extract_road_lane_key(addr, dist):
+    clean_a = str(addr or "").strip().translate(_FULL_TO_HALF)
+    dist_short = str(dist).replace("台北市", "").replace("新北市", "")
+    m = re.search(r"([^\s市縣區鄉鎮]{2,8}(?:路|街|大道|段)(?:\d+巷)?)", clean_a)
+    if m:
+        return f"{dist_short}_{m.group(1)}"
+    return extract_road_label(addr, dist)
 
 
 def format_ym(raw_date_str):
@@ -364,24 +405,6 @@ def parse_floor_num(f_str):
     return 0
 
 
-def load_json_cache(path):
-    if os.path.exists(path):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return {}
-    return {}
-
-
-def save_json_cache(path, data):
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
-
-
 def auto_fill_spec_with_search(case_name, dist):
     if not client:
         return None, "請先在 Streamlit Secrets 設定 GEMINI_API_KEY。"
@@ -408,7 +431,6 @@ def auto_fill_spec_with_search(case_name, dist):
 
 
 def search_resale_listings(case_name, dist):
-    """透過 Gemini Google Search 查詢 591、信義房屋、永慶房屋 中古屋待售量"""
     if not client:
         return None, "請先在 Streamlit Secrets 設定 GEMINI_API_KEY。"
     prompt = f"""
@@ -509,6 +531,86 @@ def get_price_color(price, q1, q2, q3):
     if price >= q1:
         return "#2563EB"
     return "#16A34A"
+
+
+def fetch_presale_backup_176351():
+    """下載內政部 176351 預售屋建案備查資料 ZIP（lvr_buildcasecsv.zip）"""
+    try:
+        resp = requests.get(
+            MOI_176351_ZIP_URL, headers={"User-Agent": "Mozilla/5.0"}, timeout=60
+        )
+        if resp.status_code != 200 or len(resp.content) < 500:
+            return pd.DataFrame(), f"HTTP {resp.status_code}"
+        z = zipfile.ZipFile(io.BytesIO(resp.content))
+        csv_names = [n for n in z.namelist() if n.lower().endswith(".csv")]
+        frames = []
+        for name in csv_names:
+            with z.open(name) as f:
+                raw = f.read()
+            df_part = None
+            for enc in ("utf-8-sig", "cp950", "big5"):
+                try:
+                    tmp = pd.read_csv(io.BytesIO(raw), encoding=enc, engine="python", on_bad_lines="skip")
+                    if not tmp.empty and len(tmp.columns) >= 2:
+                        df_part = tmp
+                        break
+                except Exception:
+                    continue
+            if df_part is not None and not df_part.empty:
+                df_part["來源檔"] = name
+                frames.append(df_part)
+        if not frames:
+            return pd.DataFrame(), "ZIP 內無可解析 CSV"
+        merged = pd.concat(frames, ignore_index=True)
+        try:
+            merged.to_pickle(PRESALE_BACKUP_CACHE)
+        except Exception:
+            pass
+        return merged, f"OK ({len(csv_names)} 檔)"
+    except Exception as e:
+        return pd.DataFrame(), f"{type(e).__name__}: {str(e)[:50]}"
+
+
+def lookup_176351_spec(backup_df, case_name, dist):
+    """依標準化建案名稱比對 176351 備查資料"""
+    if backup_df is None or backup_df.empty:
+        return {}
+    name_cols = [c for c in backup_df.columns if any(k in str(c) for k in ("建案名稱", "案名", "名稱"))]
+    if not name_cols:
+        return {}
+    nc = name_cols[0]
+    norm_target = normalize_case_name(case_name)
+    series_norm = backup_df[nc].astype(str).apply(normalize_case_name)
+    hits = backup_df[series_norm == norm_target]
+    if hits.empty:
+        hits = backup_df[series_norm.str.contains(re.escape(norm_target), na=False)]
+    if hits.empty:
+        return {}
+    if dist:
+        dist_short = dist.replace("台北市", "").replace("臺北市", "").replace("新北市", "").strip()
+        dist_cols = [c for c in backup_df.columns if any(k in str(c) for k in ("鄉鎮市區", "行政區", "縣市"))]
+        if dist_short and dist_cols:
+            dc = dist_cols[0]
+            sub = hits[hits[dc].astype(str).str.contains(dist_short, na=False)]
+            if not sub.empty:
+                hits = sub
+    row = hits.iloc[0]
+
+    def pick(*kws):
+        for c in backup_df.columns:
+            if any(k in str(c) for k in kws):
+                v = str(row.get(c, "")).strip()
+                if v and v.lower() != "nan":
+                    return v
+        return ""
+
+    return {
+        "建照/使照號碼": pick("建造執照", "執照號碼", "建照"),
+        "投資興建": pick("起造人", "投資興建", "建設"),
+        "基地位置": pick("基地坐落", "座落基地", "門牌", "地址"),
+        "棟戶規劃": pick("戶數", "棟戶"),
+        "樓層規劃": pick("樓層", "層數"),
+    }
 
 
 def fetch_ntpc_licenses():
@@ -791,7 +893,6 @@ def build_styled_excel(case_name, pivot_src, units, bldg_groups, bldg_color_map,
 
 
 def parse_moi_zip(content_bytes):
-    """同時解析預售 (_b.csv) 與成屋 (_a.csv)，並以「交易類型」嚴格區隔"""
     z = zipfile.ZipFile(io.BytesIO(content_bytes))
     cleaned_rows = []
     skipped_rows = 0
@@ -880,6 +981,28 @@ def parse_moi_zip(content_bytes):
     return pd.DataFrame(cleaned_rows), skipped_rows
 
 
+def match_resale_to_presale_case(combined_df):
+    """資料層 02：以預售屋（行政區+路名/巷）歸戶未填案名的成屋"""
+    pre = combined_df[combined_df["交易類型"] == "預售"].copy()
+    if pre.empty:
+        return combined_df, 0
+    pre["路巷鍵"] = pre.apply(lambda r: extract_road_lane_key(r["門牌"], r["行政區"]), axis=1)
+    key_to_case = (
+        pre.groupby("路巷鍵")["建案名稱"]
+        .agg(lambda s: s.mode().iloc[0] if len(s.mode()) > 0 else s.iloc[0])
+        .to_dict()
+    )
+    mask = (combined_df["交易類型"] == "成屋") & (combined_df["建案名稱"].str.contains("-", na=False))
+    matched_cnt = 0
+    for idx in combined_df[mask].index:
+        r = combined_df.loc[idx]
+        rk = extract_road_lane_key(r["門牌"], r["行政區"])
+        if rk in key_to_case:
+            combined_df.loc[idx, "建案名稱"] = normalize_case_name(key_to_case[rk])
+            matched_cnt += 1
+    return combined_df, matched_cnt
+
+
 def fetch_moi_opendata():
     dfs, ok_list, fail_list = [], [], []
     total_skipped = 0
@@ -916,13 +1039,14 @@ def fetch_moi_opendata():
     if not dfs:
         return pd.DataFrame()
     combined = pd.concat(dfs, ignore_index=True)
+    combined, resale_matched = match_resale_to_presale_case(combined)
     before_cnt = len(combined)
     combined = combined.drop_duplicates(
         subset=["交易類型", "建案名稱", "門牌", "原始棟及號", "戶號", "樓層", "交易年月", "總價(萬)", "建坪"]
     )
     after_cnt = len(combined)
     st.caption(
-        f"對帳摘要：略過異常列數 {total_skipped} 筆｜去重前 {before_cnt} 筆 → 去重後 {after_cnt} 筆"
+        f"對帳摘要：略過 {total_skipped} 列｜成屋歸戶 {resale_matched} 筆｜去重 {before_cnt} → {after_cnt} 筆"
     )
     try:
         combined.to_pickle(CACHE_FILE)
@@ -931,7 +1055,12 @@ def fetch_moi_opendata():
     return combined
 
 
-for key, path in [("live_df", CACHE_FILE), ("ntpc_lic_df", NTPC_LIC_CACHE), ("tpe_lic_df", TPE_LIC_CACHE)]:
+for key, path in [
+    ("live_df", CACHE_FILE),
+    ("ntpc_lic_df", NTPC_LIC_CACHE),
+    ("tpe_lic_df", TPE_LIC_CACHE),
+    ("presale_backup_df", PRESALE_BACKUP_CACHE),
+]:
     if key not in st.session_state and os.path.exists(path):
         try:
             st.session_state[key] = pd.read_pickle(path)
@@ -940,7 +1069,7 @@ for key, path in [("live_df", CACHE_FILE), ("ntpc_lic_df", NTPC_LIC_CACHE), ("tp
 
 lic_map = load_json_cache(LIC_MAP_FILE)
 
-# --- 側邊欄（一鍵同時同步雙北實登預售+成屋＋建照使照）---
+# --- 側邊欄（一鍵同時同步雙北實登＋176351 備查＋建照使照）---
 with st.sidebar:
     st.markdown("### 🎨 簡報版型切換（5 種）")
     chosen_theme = st.selectbox(
@@ -958,6 +1087,7 @@ with st.sidebar:
     current_roc = datetime.now().year - 1911
     for label, path in [
         ("⚡ 實登快取", CACHE_FILE),
+        ("📋 176351 備查快取", PRESALE_BACKUP_CACHE),
         ("🏛️ 新北建照快取", NTPC_LIC_CACHE),
         ("🏛️ 台北使照快取", TPE_LIC_CACHE),
     ]:
@@ -967,13 +1097,20 @@ with st.sidebar:
             )
 
     if st.button(f"🔄 一鍵同步雙北實登＋建照使照 (114–{current_roc}年)", use_container_width=True):
-        with st.spinner("同步雙北預售＋成屋實登與建照使照中..."):
+        with st.spinner("同步雙北預售＋成屋實登、176351 備查與建照使照中..."):
             live = fetch_moi_opendata()
             if not live.empty:
                 st.session_state["live_df"] = live
                 st.success(f"實登更新：共 {len(live)} 筆")
             else:
                 st.warning("內政部伺服器未回傳有效資料。")
+
+            backup_df, backup_msg = fetch_presale_backup_176351()
+            if not backup_df.empty:
+                st.session_state["presale_backup_df"] = backup_df
+                st.success(f"176351 備查更新：共 {len(backup_df)} 筆 {backup_msg}")
+            else:
+                st.caption(f"※ 176351 備查暫未更新（{backup_msg}）")
 
             ntpc_df = fetch_ntpc_licenses()
             if not ntpc_df.empty:
@@ -1001,12 +1138,12 @@ with st.sidebar:
 df_raw = st.session_state.get("live_df", pd.DataFrame())
 ntpc_lic_df = st.session_state.get("ntpc_lic_df", pd.DataFrame())
 tpe_lic_df = st.session_state.get("tpe_lic_df", pd.DataFrame())
+presale_backup_df = st.session_state.get("presale_backup_df", pd.DataFrame())
 
 if df_raw.empty:
     st.info(f"請展開左側欄點擊「🔄 一鍵同步雙北實登＋建照使照 (114–{current_roc}年)」載入資料。")
     st.stop()
 
-# 相容舊快取（若尚未有 交易類型 欄位，預設視為預售）
 if "交易類型" not in df_raw.columns:
     df_raw = df_raw.copy()
     df_raw["交易類型"] = "預售"
@@ -1282,6 +1419,7 @@ with tab1:
         with row2_left:
             with st.container(border=True):
                 spec, max_tf = build_spec_from_moi(case_df, district, first_ym, latest_ym)
+                backup_spec = lookup_176351_spec(presale_backup_df, norm_selected_case, district)
                 is_tpe = "台北" in district or "臺北" in district
                 matched_lic, cand_df, match_status = match_license(
                     norm_selected_case,
@@ -1311,15 +1449,23 @@ with tab1:
                 park_part = f"，車位均{park_avg:.0f}萬" if park_avg > 0 else ""
                 auto_price_str = f"{latest_roc_yr}年實登{n_filtered}筆均{avg_unit:.1f}萬{park_part}"
 
-                lic_no = matched_lic.get("license_number", "") if matched_lic else ""
-                lic_prop = matched_lic.get("proprietor", "") if matched_lic else ""
+                lic_no = (
+                    ov.get("建照/使照號碼")
+                    or (matched_lic.get("license_number", "") if matched_lic else "")
+                    or backup_spec.get("建照/使照號碼", "")
+                )
+                lic_prop = (
+                    ov.get("投資興建")
+                    or (matched_lic.get("proprietor", "") if matched_lic else "")
+                    or backup_spec.get("投資興建", "")
+                )
                 lic_zone = matched_lic.get("land_use_zoning", "") if matched_lic else ""
                 lic_stories = matched_lic.get("number_of_stories", "") if matched_lic else ""
 
                 spec_items = [
-                    ("建照/使照號碼", ov.get("建照/使照號碼") or lic_no or "待確認", False),
-                    ("投資興建", ov.get("投資興建") or lic_prop or "待確認", True),
-                    ("基地位置", ov.get("基地位置") or spec.get("基地位置", "待確認"), False),
+                    ("建照/使照號碼", lic_no or "待確認", False),
+                    ("投資興建", lic_prop or "待確認", True),
+                    ("基地位置", ov.get("基地位置") or backup_spec.get("基地位置") or spec.get("基地位置", "待確認"), False),
                     ("使用分區", ov.get("使用分區") or lic_zone or "待確認", False),
                     ("基地面積", ov.get("基地面積") or "待確認", True),
                     ("建築設計", ov.get("建築設計") or "待確認", False),
@@ -1327,10 +1473,11 @@ with tab1:
                     ("房屋結構", ov.get("房屋結構") or "RC", False),
                     (
                         "樓層規劃",
-                        ov.get("樓層規劃") or (f"{lic_stories}F" if lic_stories else spec.get("樓層規劃", "待確認")),
+                        ov.get("樓層規劃")
+                        or (f"{lic_stories}F" if lic_stories else (backup_spec.get("樓層規劃") or spec.get("樓層規劃", "待確認"))),
                         True,
                     ),
-                    ("棟戶規劃", ov.get("棟戶規劃") or spec.get("棟戶規劃", "待確認"), True),
+                    ("棟戶規劃", ov.get("棟戶規劃") or backup_spec.get("棟戶規劃") or spec.get("棟戶規劃", "待確認"), True),
                     ("坪數規劃", ov.get("坪數規劃") or auto_area_plan, True),
                     ("成交價格", ov.get("成交價格") or auto_price_str, True),
                     ("公設比", ov.get("公設比") or spec.get("實測公設比", "待確認"), False),
@@ -1347,6 +1494,8 @@ with tab1:
                     + "</div>",
                     unsafe_allow_html=True,
                 )
+                if backup_spec:
+                    st.caption("✅ 已套用 176351 預售屋備查資料補齊。")
 
                 # --- 中古屋待售量（591 / 信義房屋 / 永慶房屋）---
                 resale_cache = load_json_cache(RESALE_CACHE_FILE)
@@ -1449,8 +1598,8 @@ with tab1:
                             st.rerun()
                 with st.expander("✏️ 編輯 / 補齊此建案基本資料與特色"):
                     with st.form(key=f"spec_form_{norm_selected_case}"):
-                        e_lic = st.text_input("建照/使照號碼", value=ov.get("建照/使照號碼", lic_no))
-                        e_inv = st.text_input("投資興建", value=ov.get("投資興建", lic_prop))
+                        e_lic = st.text_input("建照/使照號碼", value=lic_no)
+                        e_inv = st.text_input("投資興建", value=lic_prop)
                         e_loc = st.text_input("基地位置", value=ov.get("基地位置", spec.get("基地位置", "")))
                         e_zone = st.text_input("使用分區", value=ov.get("使用分區", lic_zone))
                         e_area = st.text_input("基地面積", value=ov.get("基地面積", ""))
