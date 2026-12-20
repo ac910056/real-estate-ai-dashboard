@@ -23,8 +23,11 @@ st.set_page_config(page_title="甲桂林廣告雙北實登｜業主報告版", l
 
 CACHE_FILE = "moi_dual_taipei_cache.pkl"
 NTPC_LIC_CACHE = "ntpc_licenses_cache.pkl"
+TPE_LIC_CACHE = "tpe_licenses_cache.pkl"
 LIC_MAP_FILE = "license_map.json"
 GEO_CACHE_FILE = "geo_cache.json"
+
+NTPC_GEOVIEWER_URL = "https://building-apply.publicwork.ntpc.gov.tw/geoViewer/geoViewAction.do?infopage=1&pas=I30"
 
 # --- 自訂 CSS：建築簡報風 / 暖白 Bento-Grid / 修正頂部被遮擋 ---
 st.markdown("""
@@ -162,7 +165,7 @@ def parse_floor_num(f_str):
 
 BLDG_PALETTE = ["#F3F1EC", "#EFE7DA", "#E9EDF0", "#F2E8E5", "#E8ECE6", "#ECE8F0"]
 
-# --- 讀寫本機經緯度快取（免費 OSM Nominatim）---
+# --- 經緯度快取（免費 OSM Nominatim）---
 def load_geo_cache():
     if os.path.exists(GEO_CACHE_FILE):
         try:
@@ -204,12 +207,12 @@ def geocode_address(addr, dist, geo_map):
     return None
 
 def get_price_color(price, q1, q2, q3):
-    if price >= q3: return "#DC2626"   # 紅：高價區
-    if price >= q2: return "#D97706"   # 黃：中高價
-    if price >= q1: return "#2563EB"   # 藍：中低價
-    return "#16A34A"                   # 綠：親民區
+    if price >= q3: return "#DC2626"
+    if price >= q2: return "#D97706"
+    if price >= q1: return "#2563EB"
+    return "#16A34A"
 
-# --- 讀寫人工鎖定的建照對照表（license_map.json）---
+# --- 建照／使照對照表 ---
 def load_license_map():
     if os.path.exists(LIC_MAP_FILE):
         try:
@@ -251,7 +254,50 @@ def fetch_ntpc_licenses():
             pass
     return df_lic
 
-def match_ntpc_license(case_name, district, addr, target_floor, lic_df, lic_map):
+def fetch_tpe_licenses():
+    """抓取臺北市資料大平臺使照摘要並統一欄位名稱"""
+    url = "https://data.taipei/api/v1/dataset/3c1f6c4a-9f8e-4d2b-8a1e-1d2c3b4a5e6f?scope=resourceAquire"
+    rows = []
+    try:
+        resp = requests.get(url, timeout=20)
+        if resp.status_code == 200:
+            content_type = resp.headers.get("Content-Type", "")
+            if "json" in content_type:
+                data = resp.json().get("result", {}).get("results", [])
+                for r in data:
+                    rows.append({
+                        "license_number": r.get("執照號碼", r.get("license_number", "")),
+                        "proprietor": r.get("起造人", r.get("proprietor", "")),
+                        "land_use_zoning": r.get("使用分區", r.get("land_use_zoning", "")),
+                        "building_site": r.get("建築地點", r.get("門牌", r.get("building_site", ""))),
+                        "date_licensing": r.get("核發日期", r.get("發照日期", "")),
+                        "number_of_stories": r.get("地上層數", r.get("層數", "")),
+                    })
+            elif "xml" in content_type or resp.text.strip().startswith("<"):
+                root = ET.fromstring(resp.content)
+                for item in root.iter():
+                    if item.tag.endswith("row") or item.tag.endswith("Data"):
+                        rec = {child.tag.split("}")[-1]: (child.text or "").strip() for child in item}
+                        if rec:
+                            rows.append({
+                                "license_number": rec.get("執照號碼", ""),
+                                "proprietor": rec.get("起造人", ""),
+                                "land_use_zoning": rec.get("使用分區", ""),
+                                "building_site": rec.get("建築地點", rec.get("門牌", "")),
+                                "date_licensing": rec.get("核發日期", ""),
+                                "number_of_stories": rec.get("地上層數", ""),
+                            })
+    except Exception:
+        pass
+    df_tpe = pd.DataFrame(rows)
+    if not df_tpe.empty:
+        try:
+            df_tpe.to_pickle(TPE_LIC_CACHE)
+        except Exception:
+            pass
+    return df_tpe
+
+def match_license(case_name, district, addr, target_floor, lic_df, lic_map):
     if lic_df.empty:
         return None, pd.DataFrame(), "no_data"
 
@@ -265,7 +311,7 @@ def match_ntpc_license(case_name, district, addr, target_floor, lic_df, lic_map)
         return None, pd.DataFrame(), "no_addr"
 
     s_addr = str(addr)
-    dist_short = district.replace("新北市", "").replace("台北市", "").strip()
+    dist_short = district.replace("新北市", "").replace("台北市", "").replace("臺北市", "").strip()
     m_road = re.search(r"([^\s市縣區鄉鎮]{2,6}(?:路|街|大道|段))", s_addr)
     if not m_road:
         return None, pd.DataFrame(), "no_keyword"
@@ -544,21 +590,25 @@ def parse_moi_zip(content_bytes):
 def fetch_moi_opendata():
     headers = {"User-Agent": "Mozilla/5.0"}
     current_roc_year = datetime.now().year - 1911
-    urls = ["https://plvr.land.moi.gov.tw/Download?type=zip&fileName=lvr_landcsv.zip"]
+    urls = [("當期", "https://plvr.land.moi.gov.tw/Download?type=zip&fileName=lvr_landcsv.zip")]
     for y in range(114, current_roc_year + 1):
         for s in range(1, 5):
-            urls.append(f"https://plvr.land.moi.gov.tw/DownloadSeason?season={y}S{s}&type=zip&fileName=lvr_landcsv.zip")
+            urls.append((f"{y}S{s}", f"https://plvr.land.moi.gov.tw/DownloadSeason?season={y}S{s}&type=zip&fileName=lvr_landcsv.zip"))
 
     dfs = []
-    for u in urls:
+    ok_list = []
+    for label, u in urls:
         try:
-            resp = requests.get(u, headers=headers, timeout=20)
+            resp = requests.get(u, headers=headers, timeout=45)
             if resp.status_code == 200 and len(resp.content) > 1000:
                 part = parse_moi_zip(resp.content)
                 if not part.empty:
                     dfs.append(part)
+                    ok_list.append(f"{label}({len(part)}筆)")
         except Exception:
             continue
+    if ok_list:
+        st.info("成功下載期別：" + "、".join(ok_list))
     if not dfs:
         return pd.DataFrame()
     combined = pd.concat(dfs, ignore_index=True)
@@ -569,6 +619,7 @@ def fetch_moi_opendata():
         pass
     return combined
 
+# --- 啟動時載入本機快取 ---
 if "live_df" not in st.session_state and os.path.exists(CACHE_FILE):
     try:
         st.session_state["live_df"] = pd.read_pickle(CACHE_FILE)
@@ -578,6 +629,12 @@ if "live_df" not in st.session_state and os.path.exists(CACHE_FILE):
 if "ntpc_lic_df" not in st.session_state and os.path.exists(NTPC_LIC_CACHE):
     try:
         st.session_state["ntpc_lic_df"] = pd.read_pickle(NTPC_LIC_CACHE)
+    except Exception:
+        pass
+
+if "tpe_lic_df" not in st.session_state and os.path.exists(TPE_LIC_CACHE):
+    try:
+        st.session_state["tpe_lic_df"] = pd.read_pickle(TPE_LIC_CACHE)
     except Exception:
         pass
 
@@ -593,9 +650,12 @@ with st.sidebar:
     if os.path.exists(NTPC_LIC_CACHE):
         lmtime = datetime.fromtimestamp(os.path.getmtime(NTPC_LIC_CACHE)).strftime("%Y-%m-%d %H:%M")
         st.caption(f"🏛️ 新北建照快取：{lmtime}")
+    if os.path.exists(TPE_LIC_CACHE):
+        tmtime = datetime.fromtimestamp(os.path.getmtime(TPE_LIC_CACHE)).strftime("%Y-%m-%d %H:%M")
+        st.caption(f"🏛️ 台北使照快取：{tmtime}")
 
-    if st.button(f"🔄 同步雙北實登＋建照 (114–{current_roc}年)", use_container_width=True):
-        with st.spinner("下載雙北實登與新北市建築執照存查資料..."):
+    if st.button(f"🔄 同步雙北實登＋建照使照 (114–{current_roc}年)", use_container_width=True):
+        with st.spinner("下載雙北實登與建照使照資料中（逾時已放寬至 45 秒）..."):
             try:
                 live = fetch_moi_opendata()
                 if not live.empty:
@@ -603,10 +663,14 @@ with st.sidebar:
                     st.success(f"實登更新：共 {len(live)} 筆")
                 else:
                     st.warning("內政部伺服器未回傳有效資料。")
-                lic_df = fetch_ntpc_licenses()
-                if not lic_df.empty:
-                    st.session_state["ntpc_lic_df"] = lic_df
-                    st.success(f"新北建照更新：共 {len(lic_df)} 筆")
+                ntpc_df = fetch_ntpc_licenses()
+                if not ntpc_df.empty:
+                    st.session_state["ntpc_lic_df"] = ntpc_df
+                    st.success(f"新北建照更新：共 {len(ntpc_df)} 筆")
+                tpe_df = fetch_tpe_licenses()
+                if not tpe_df.empty:
+                    st.session_state["tpe_lic_df"] = tpe_df
+                    st.success(f"台北使照更新：共 {len(tpe_df)} 筆")
             except Exception as e:
                 st.error(f"連線逾時：{e}")
     st.divider()
@@ -615,9 +679,10 @@ with st.sidebar:
 
 df = st.session_state.get("live_df", pd.DataFrame())
 ntpc_lic_df = st.session_state.get("ntpc_lic_df", pd.DataFrame())
+tpe_lic_df = st.session_state.get("tpe_lic_df", pd.DataFrame())
 
 if df.empty:
-    st.info(f"請展開左側欄點擊「🔄 同步雙北實登＋建照 (114–{current_roc}年)」載入資料。")
+    st.info(f"請展開左側欄點擊「🔄 同步雙北實登＋建照使照 (114–{current_roc}年)」載入資料。")
     st.stop()
 
 for col in ["總價(萬)", "建坪", "扣車位單價", "車位價(萬)"]:
@@ -769,7 +834,6 @@ with tab1:
     st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
 
     if is_area_view:
-        # === 全區建案分佈大地圖 ===
         with st.container(border=True):
             st.markdown("#### 雙北建案分佈地圖（依均價 PR 分色）")
             st.caption("底圖：內政部國土測繪中心通用電子地圖｜紅：PR75↑ 黃：PR50–74 藍：PR25–49 綠：PR0–24")
@@ -809,7 +873,6 @@ with tab1:
 
         st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
 
-        # === 競品 PK 比較與月度疊圖 ===
         with st.container(border=True):
             st.markdown("#### 競品 PK 比較與月度疊圖")
             proj_options = sorted(case_df["建案名稱"].dropna().unique().tolist())
@@ -858,49 +921,50 @@ with tab1:
                     )
                     st.markdown(f'<table class="spec-table">{rows_html}</table>', unsafe_allow_html=True)
 
-                # --- 新北市建照三層自動比對 ---
-                if "新北" in district:
-                    matched_lic, cand_df, match_status = match_ntpc_license(
-                        selected_case, district, spec.get("基地位置", ""), max_tf, ntpc_lic_df, lic_map
+                # --- 雙北建照／使照統一三層自動比對 ---
+                is_tpe = ("台北" in district or "臺北" in district)
+                active_lic_df = tpe_lic_df if is_tpe else ntpc_lic_df
+                matched_lic, cand_df, match_status = match_license(
+                    selected_case, district, spec.get("基地位置", ""), max_tf, active_lic_df, lic_map
+                )
+                if matched_lic:
+                    st.markdown("**🏛️ 建照／使照存查資料**")
+                    lic_rows = {
+                        "執照號碼": matched_lic.get("license_number", "-"),
+                        "起造人": matched_lic.get("proprietor", "-"),
+                        "使用分區": matched_lic.get("land_use_zoning", "-"),
+                        "建築地點": matched_lic.get("building_site", "-"),
+                        "發照日期": matched_lic.get("date_licensing", "-"),
+                        "地上層數": f"{matched_lic.get('number_of_stories', '-')} 層",
+                    }
+                    lic_html = "".join(
+                        f'<tr><td class="spec-key">{k}</td><td class="spec-val">{v}</td></tr>'
+                        for k, v in lic_rows.items()
                     )
-                    if matched_lic:
-                        st.markdown("**🏛️ 建照／使照存查資料**")
-                        lic_rows = {
-                            "執照號碼": matched_lic.get("license_number", "-"),
-                            "起造人": matched_lic.get("proprietor", "-"),
-                            "使用分區": matched_lic.get("land_use_zoning", "-"),
-                            "建築地點": matched_lic.get("building_site", "-"),
-                            "發照日期": matched_lic.get("date_licensing", "-"),
-                            "地上層數": f"{matched_lic.get('number_of_stories', '-')} 層",
+                    st.markdown(f'<table class="spec-table">{lic_html}</table>', unsafe_allow_html=True)
+                    if match_status == "locked":
+                        st.caption("✅ 已由本機對照表鎖定此執照。")
+                    elif match_status in ["auto_exact", "auto_road"]:
+                        st.caption("✅ 已依路段＋樓層數自動鎖定並存入對照表。")
+
+                if match_status == "multi" and len(cand_df) > 1:
+                    with st.expander("同路段有多筆執照，點選正確一筆永久鎖定"):
+                        opts = {
+                            f"{r.get('license_number','')}｜{r.get('proprietor','')}｜{r.get('number_of_stories','')}層｜{str(r.get('building_site',''))[:18]}": str(r.get("license_number", ""))
+                            for _, r in cand_df.iterrows()
                         }
-                        lic_html = "".join(
-                            f'<tr><td class="spec-key">{k}</td><td class="spec-val">{v}</td></tr>'
-                            for k, v in lic_rows.items()
-                        )
-                        st.markdown(f'<table class="spec-table">{lic_html}</table>', unsafe_allow_html=True)
-                        if match_status == "locked":
-                            st.caption("✅ 已由本機對照表鎖定此建照。")
-                        elif match_status in ["auto_exact", "auto_road"]:
-                            st.caption("✅ 已依路段＋樓層數自動鎖定並存入對照表。")
+                        chosen = st.selectbox("選擇對應執照", list(opts.keys()), key=f"sel_lic_{selected_case}")
+                        if st.button("💾 鎖定此執照", key=f"btn_lic_{selected_case}", use_container_width=True):
+                            lic_map[selected_case] = opts[chosen]
+                            save_license_map(lic_map)
+                            st.success("已鎖定！下次開啟自動帶出。")
+                            st.rerun()
+                elif match_status == "no_data":
+                    st.caption("※ 尚未下載建照／使照快取，請按左側「同步雙北實登＋建照使照」。")
+                elif match_status == "not_found":
+                    st.caption("※ 公開執照快取暫無同路段吻合紀錄（預售案可能尚未核發使照）。")
 
-                    if match_status == "multi" and len(cand_df) > 1:
-                        with st.expander("同路段有多筆建照，點選正確一筆永久鎖定"):
-                            opts = {
-                                f"{r.get('license_number','')}｜{r.get('proprietor','')}｜{r.get('number_of_stories','')}層｜{str(r.get('building_site',''))[:18]}": str(r.get("license_number", ""))
-                                for _, r in cand_df.iterrows()
-                            }
-                            chosen = st.selectbox("選擇對應執照", list(opts.keys()), key=f"sel_lic_{selected_case}")
-                            if st.button("💾 鎖定此建照", key=f"btn_lic_{selected_case}", use_container_width=True):
-                                lic_map[selected_case] = opts[chosen]
-                                save_license_map(lic_map)
-                                st.success("已鎖定！下次開啟自動帶出。")
-                                st.rerun()
-                    elif match_status == "no_data":
-                        st.caption("※ 尚未下載新北建照快取，請按左側「同步雙北實登＋建照」。")
-                    elif match_status == "not_found":
-                        st.caption("※ 新北建照快取暫無同路段紀錄。")
-
-                # --- 個案基地與地籍分界小地圖（疊加 NLSC 地籍圖）---
+                # --- 個案基地與地籍分界小地圖 ---
                 geo_map = load_geo_cache()
                 coord = geocode_address(spec.get("基地位置", ""), district, geo_map)
                 if coord:
@@ -927,10 +991,11 @@ with tab1:
                     st.markdown("**🗺️ 基地位置與地籍分界**")
                     st_folium(mini_m, width=None, height=280, returned_objects=[])
 
-                if "台北" in district or "臺北" in district:
+                # --- 官方建物套繪圖台 / 執照查詢直連按鈕 ---
+                if is_tpe:
                     st.link_button("🏛️ 台北市建管處執照存根查詢", "https://dba.gov.taipei/", use_container_width=True)
                 else:
-                    st.link_button("🏛️ 新北市工務局建照查詢", "https://www.publicwork.ntpc.gov.tw/", use_container_width=True)
+                    st.link_button("🏛️ 開啟新北建物套繪圖台 (GeoViewer)", NTPC_GEOVIEWER_URL, use_container_width=True)
 
         with row2_right:
             with st.container(border=True):
