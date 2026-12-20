@@ -6,22 +6,20 @@ import zipfile
 import io
 import re
 import urllib.parse
+import xml.etree.ElementTree as ET
 from datetime import datetime
 import google.generativeai as genai
 
 # --- 網頁設定 ---
 st.set_page_config(page_title="雙北代銷實登戰情室", layout="wide")
 
-# --- 自訂 CSS：白底圓角卡片風格 ---
+# --- 自訂 CSS：白底圓角卡片＋標準銷控矩陣表樣式 ---
 st.markdown("""
 <style>
-    .block-container { padding-top: 1.8rem; padding-bottom: 2rem; max-width: 1200px; }
+    .block-container { padding-top: 1.8rem; padding-bottom: 2.5rem; max-width: 1240px; }
     .case-header {
-        background: #FFFFFF;
-        border: 1px solid #E2E8F0;
-        border-radius: 14px;
-        padding: 20px 24px 14px 24px;
-        margin-bottom: 18px;
+        background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 14px;
+        padding: 20px 24px 14px 24px; margin-bottom: 18px;
         box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
     }
     .case-title { font-size: 1.9rem; font-weight: 800; color: #0F172A; margin: 0; display: inline-block; }
@@ -30,18 +28,8 @@ st.markdown("""
         padding: 6px 14px; border-radius: 999px; float: right; margin-top: 6px;
     }
     .case-sub { color: #64748B; font-size: 0.92rem; margin-top: 6px; margin-bottom: 16px; }
-    .kpi-card {
-        background: #F8FAFC;
-        border: 1px solid #E2E8F0;
-        border-radius: 12px;
-        padding: 14px 18px;
-    }
-    .kpi-card-blue {
-        background: #F0F6FF;
-        border: 1px solid #DBEAFE;
-        border-radius: 12px;
-        padding: 14px 18px;
-    }
+    .kpi-card { background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; padding: 14px 18px; }
+    .kpi-card-blue { background: #F0F6FF; border: 1px solid #DBEAFE; border-radius: 12px; padding: 14px 18px; }
     .kpi-label { font-size: 0.8rem; color: #64748B; margin-bottom: 4px; }
     .kpi-val-blue { font-size: 1.7rem; font-weight: 800; color: #2563EB; }
     .kpi-val-dark { font-size: 1.6rem; font-weight: 800; color: #0F172A; }
@@ -53,6 +41,26 @@ st.markdown("""
     .stTabs [data-baseweb="tab-list"] { gap: 24px; border-bottom: 1px solid #E2E8F0; }
     .stTabs [data-baseweb="tab"] { font-size: 0.98rem; font-weight: 600; color: #64748B; padding-bottom: 10px; }
     .stTabs [aria-selected="true"] { color: #2563EB !important; border-bottom: 2px solid #2563EB !important; }
+    /* 銷控矩陣表 HTML 樣式 */
+    .matrix-wrap { overflow-x: auto; border: 1px solid #CBD5E1; border-radius: 8px; margin-top: 10px; }
+    table.sales-matrix { width: 100%; border-collapse: collapse; font-size: 0.84rem; text-align: center; }
+    table.sales-matrix th {
+        background: #EFF6FF; color: #0F172A; border: 1px solid #CBD5E1;
+        padding: 6px 8px; font-weight: 700; white-space: nowrap;
+    }
+    table.sales-matrix th.sub-head { background: #F8FAFC; font-weight: 600; font-size: 0.8rem; color: #334155; }
+    table.sales-matrix td {
+        border: 1px solid #E2E8F0; padding: 5px 8px; white-space: nowrap; height: 28px;
+    }
+    table.sales-matrix td.floor-col { background: #F8FAFC; font-weight: 700; color: #0F172A; width: 56px; }
+    .price-2026 { color: #DC2626; font-weight: 700; }
+    .price-old { color: #0F172A; font-weight: 600; }
+    .news-card {
+        border: 1px solid #E2E8F0; border-radius: 10px; padding: 14px 18px;
+        margin-bottom: 12px; background: #FFFFFF;
+    }
+    .news-title { font-size: 1.02rem; font-weight: 700; color: #1D4ED8; text-decoration: none; }
+    .news-meta { font-size: 0.8rem; color: #64748B; margin-top: 4px; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -91,7 +99,37 @@ def format_ym(raw_date_str):
         return f"{roc_y + 1911}-{m}"
     return str(raw_date_str)[:7]
 
-# --- 解析並清洗內政部雙北 CSV（a=台北市, f=新北市）---
+# --- 自動抓取 Google 新聞台灣房地產 RSS ---
+@st.cache_data(ttl=600)
+def fetch_real_estate_news(query="台灣 房地產 實價登錄 預售屋"):
+    encoded_q = urllib.parse.quote(query)
+    url = f"https://news.google.com/rss/search?q={encoded_q}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+    try:
+        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+        resp.raise_for_status()
+        root = ET.fromstring(resp.content)
+        items = []
+        for item in root.findall("./channel/item")[:15]:
+            title = item.findtext("title", "")
+            link = item.findtext("link", "")
+            pub_date = item.findtext("pubDate", "")
+            source = item.findtext("source", "新聞來源")
+            items.append({"title": title, "link": link, "pub_date": pub_date[:16], "source": source})
+        return items
+    except Exception:
+        return []
+
+# --- 快取呼叫 Gemini 自動彙整建案基本資料 ---
+@st.cache_data(ttl=3600)
+def get_ai_basic_info(case_name, dist):
+    info_prompt = f"""
+    請列出台灣建案「{case_name}」（位於{dist}）的公開基本資料，若不確定請標註「待確認」，切勿編造數字。
+    請用精簡 Markdown 表格呈現：建設公司、建築規劃/總樓高、結構、基地位置、基地面積、公設比、總戶數、車位配比、學區。
+    """
+    res = genai.GenerativeModel("gemini-2.5-flash").generate_content(info_prompt)
+    return res.text
+
+# --- 解析並清洗內政部雙北 CSV ---
 def parse_moi_zip(content_bytes):
     z = zipfile.ZipFile(io.BytesIO(content_bytes))
     cleaned_rows = []
@@ -139,7 +177,6 @@ def parse_moi_zip(content_bytes):
                 continue
     return pd.DataFrame(cleaned_rows)
 
-# --- 自動抓取內政部 Open Data（雙北當期 + 115年各季）---
 def fetch_moi_opendata():
     headers = {"User-Agent": "Mozilla/5.0"}
     urls = [
@@ -161,14 +198,13 @@ def fetch_moi_opendata():
     if not dfs:
         return pd.DataFrame()
     combined = pd.concat(dfs, ignore_index=True)
-    combined = combined.drop_duplicates(subset=["建案名稱", "門牌", "樓層", "交易年月", "總價(萬)"])
-    return combined
+    return combined.drop_duplicates(subset=["建案名稱", "門牌", "樓層", "交易年月", "總價(萬)"])
 
 # --- 側邊欄：資料管理與篩選 ---
 with st.sidebar:
     st.markdown("### 資料管理")
     if st.button("🔄 同步雙北最新實登（含歷季）", use_container_width=True):
-        with st.spinner("正在下載並合併雙北當期與 115 年各季資料..."):
+        with st.spinner("下載並合併雙北當期與 115 年各季資料..."):
             try:
                 live = fetch_moi_opendata()
                 if not live.empty:
@@ -191,7 +227,6 @@ elif "live_df" in st.session_state:
 else:
     df = load_data(SHEET_URL)
 
-# --- 側邊欄補充：縣市 / 行政區篩選 ---
 if not df.empty and "行政區" in df.columns:
     with st.sidebar:
         st.divider()
@@ -201,7 +236,7 @@ if not df.empty and "行政區" in df.columns:
             df = df[df["行政區"].isin(selected_dists)]
 
 # --- 頂部搜尋列 ---
-col_logo, col_search = st.columns([1.2, 3.8])
+col_logo, col_search = st.columns([1.3, 3.7])
 with col_logo:
     st.markdown("### 🏢 雙北實登｜代銷版")
 with col_search:
@@ -243,8 +278,8 @@ sum_billion = case_df["總價(萬)"].sum() / 10000 if n_filtered > 0 else 0
 latest_ym = sorted(case_df["交易年月"].dropna().unique())[-1] if n_filtered > 0 else "-"
 district = case_all["行政區"].iloc[0] if "行政區" in case_all.columns and len(case_all) > 0 else ""
 
-# --- 分頁切換：概覽 / 交易記錄 / 樞紐分析 ---
-tab1, tab2, tab3 = st.tabs(["概覽", "交易記錄", "樞紐分析"])
+# --- 四個分頁：概覽 / 交易記錄 / 樞紐分析 / 地產新聞 ---
+tab1, tab2, tab3, tab4 = st.tabs(["概覽", "交易記錄", "樞紐分析", "地產新聞"])
 
 with tab1:
     st.markdown(f"""
@@ -283,24 +318,6 @@ with tab1:
     </div>
     """, unsafe_allow_html=True)
 
-    # AI 基本資料查詢 + 591 核對外連按鈕
-    col_b1, col_b2 = st.columns([1.3, 3.7])
-    with col_b1:
-        search_q = urllib.parse.quote(f"{selected_case} 591 新建案")
-        st.link_button("🔍 去 591 核對原案", f"https://www.google.com/search?q={search_q}", use_container_width=True)
-    with col_b2:
-        if st.button("✨ AI 自動彙整建案基本資料"):
-            if not GEMINI_API_KEY:
-                st.warning("請先在 Streamlit Secrets 設定 GEMINI_API_KEY。")
-            else:
-                with st.spinner(f"正在整理「{selected_case}」公開基本資料..."):
-                    info_prompt = f"""
-                    請列出台灣建案「{selected_case}」（位於{district}）的公開基本資料，若不確定請標註「待確認」，切勿編造數字。
-                    請用精簡 Markdown 表格呈現：建設公司、建築規劃/總樓高、結構、基地位置、基地面積、公設比、總戶數、車位配比、學區。
-                    """
-                    info_res = genai.GenerativeModel("gemini-2.5-flash").generate_content(info_prompt)
-                    st.info(info_res.text)
-
     st.markdown("#### 月度成交趨勢")
     st.caption("成交筆數與平均單價變化")
     monthly = case_df.groupby("交易年月").agg(
@@ -310,27 +327,16 @@ with tab1:
 
     fig = go.Figure()
     fig.add_trace(go.Bar(
-        x=monthly["交易年月"],
-        y=monthly["交易筆數"],
-        name="交易筆數",
-        marker_color="#2563EB",
-        text=monthly["交易筆數"],
-        textposition="outside",
-        yaxis="y1"
+        x=monthly["交易年月"], y=monthly["交易筆數"], name="交易筆數",
+        marker_color="#2563EB", text=monthly["交易筆數"], textposition="outside", yaxis="y1"
     ))
     fig.add_trace(go.Scatter(
-        x=monthly["交易年月"],
-        y=monthly["平均單價"].round(2),
-        name="平均單價 (萬/坪)",
-        mode="lines+markers",
-        line=dict(color="#E11D48", width=2.5),
-        marker=dict(size=8, color="#FFFFFF", line=dict(color="#E11D48", width=2.5)),
-        yaxis="y2"
+        x=monthly["交易年月"], y=monthly["平均單價"].round(2), name="平均單價 (萬/坪)",
+        mode="lines+markers", line=dict(color="#E11D48", width=2.5),
+        marker=dict(size=8, color="#FFFFFF", line=dict(color="#E11D48", width=2.5)), yaxis="y2"
     ))
     fig.update_layout(
-        height=380,
-        plot_bgcolor="#FFFFFF",
-        paper_bgcolor="#FFFFFF",
+        height=360, plot_bgcolor="#FFFFFF", paper_bgcolor="#FFFFFF",
         legend=dict(orientation="h", yanchor="bottom", y=1.05, xanchor="left", x=0),
         xaxis=dict(type="category", title=""),
         yaxis=dict(title="交易筆數", gridcolor="#F1F5F9"),
@@ -339,19 +345,32 @@ with tab1:
     )
     st.plotly_chart(fig, use_container_width=True)
 
+    # --- 1. 基本資料直接顯示在最下面 ---
+    st.divider()
+    col_info_h, col_info_link = st.columns([3.8, 1.2])
+    with col_info_h:
+        st.markdown(f"#### {selected_case}｜建案基本資料")
+    with col_info_link:
+        search_q = urllib.parse.quote(f"{selected_case} 591 新建案")
+        st.link_button("🔍 去 591 核對原案", f"https://www.google.com/search?q={search_q}", use_container_width=True)
+
+    if not GEMINI_API_KEY:
+        st.warning("尚未設定 GEMINI_API_KEY（請至 Streamlit 後台 Manage app → Settings → Secrets 新增後重新整理，即可自動顯示基本資料）。")
+    else:
+        with st.spinner(f"正在載入「{selected_case}」基本資料..."):
+            try:
+                st.markdown(get_ai_basic_info(selected_case, district))
+            except Exception as e:
+                st.error(f"基本資料載入失敗：{e}")
+
 with tab2:
     st.markdown(f"#### {selected_case}｜交易明細（{n_filtered} 筆）")
     st.dataframe(case_df, use_container_width=True, hide_index=True)
 
 with tab3:
-    st.markdown(f"#### {selected_case}｜樓層價格矩陣（樞紐分析）")
-
-    mode = st.radio(
-        "顯示模式",
-        ["單價", "年月+單價", "年月+總價"],
-        horizontal=True,
-        label_visibility="collapsed"
-    )
+    # --- 2. 標準銷控矩陣表（樓層連續至 1F、三層表頭、今年紅字粗體）---
+    st.markdown(f"#### {selected_case}｜銷控價格矩陣表")
+    st.caption("紅字粗體代表 2026（115年）成交，黑字代表往年成交；若上傳 Excel 含「戶別」欄位將自動顯示 A1/A2 等戶別。")
 
     if n_filtered > 0:
         pivot_src = case_df.copy()
@@ -359,8 +378,7 @@ with tab3:
         def parse_floor_num(f_str):
             s = str(f_str)
             m = re.search(r"(\d+)", s)
-            if m:
-                return int(m.group(1))
+            if m: return int(m.group(1))
             cn_map = {"一":1,"二":2,"三":3,"四":4,"五":5,"六":6,"七":7,"八":8,"九":9,"十":10}
             if "層" in s:
                 t = s.replace("層", "").replace("樓", "")
@@ -373,7 +391,6 @@ with tab3:
             return 0
 
         pivot_src["樓層數"] = pivot_src["樓層"].apply(parse_floor_num)
-        pivot_src["顯示樓層"] = pivot_src["樓層數"].apply(lambda x: f"{x}F" if x > 0 else "其他")
 
         if "戶別" in pivot_src.columns and pivot_src["戶別"].notna().any():
             pivot_src["橫軸戶別"] = pivot_src["戶別"].astype(str)
@@ -383,58 +400,51 @@ with tab3:
                 return m.group(1) if m else str(addr)[-6:]
             pivot_src["橫軸戶別"] = pivot_src["門牌"].apply(extract_unit)
 
-        val_matrix = pivot_src.pivot_table(
-            index=["樓層數", "顯示樓層"],
-            columns="橫軸戶別",
-            values="扣車位單價",
-            aggfunc="mean"
-        ).sort_index(level=0, ascending=False)
-        val_matrix.index = val_matrix.index.get_level_values(1)
+        units = sorted(pivot_src["橫軸戶別"].dropna().unique().tolist())
+        max_f = int(pivot_src["樓層數"].max()) if pivot_src["樓層數"].max() > 0 else 15
 
-        if mode == "單價":
-            disp_matrix = val_matrix.map(lambda x: f"{x:.1f}" if pd.notna(x) else "")
-        elif mode == "年月+單價":
-            def fmt_ym_unit(sub):
-                if len(sub) == 0: return ""
-                ym = str(sub["交易年月"].iloc[0])[2:].replace("-", "/")
-                u = sub["扣車位單價"].mean()
-                return f"{ym} | {u:.1f}"
-            disp_matrix = pivot_src.groupby(["樓層數", "顯示樓層", "橫軸戶別"]).apply(fmt_ym_unit).unstack()
-            disp_matrix = disp_matrix.sort_index(level=0, ascending=False)
-            disp_matrix.index = disp_matrix.index.get_level_values(1)
-            disp_matrix = disp_matrix.reindex(index=val_matrix.index, columns=val_matrix.columns).fillna("")
-        else:
-            def fmt_ym_total(sub):
-                if len(sub) == 0: return ""
-                ym = str(sub["交易年月"].iloc[0])[2:].replace("-", "/")
-                t = sub["總價(萬)"].mean()
-                return f"{ym} | {t:,.0f}萬"
-            disp_matrix = pivot_src.groupby(["樓層數", "顯示樓層", "橫軸戶別"]).apply(fmt_ym_total).unstack()
-            disp_matrix = disp_matrix.sort_index(level=0, ascending=False)
-            disp_matrix.index = disp_matrix.index.get_level_values(1)
-            disp_matrix = disp_matrix.reindex(index=val_matrix.index, columns=val_matrix.columns).fillna("")
+        # 建立三層表頭 HTML
+        html = ['<div class="matrix-wrap"><table class="sales-matrix">']
+        # 第一層：戶別
+        html.append('<thead><tr><th>樓層＼戶別</th>')
+        for u in units:
+            html.append(f'<th>{u}</th>')
+        html.append('</tr>')
+        # 第二層：平均建坪
+        html.append('<tr><th class="sub-head">平均建坪</th>')
+        for u in units:
+            avg_a = pivot_src[pivot_src["橫軸戶別"] == u]["建坪"].mean()
+            html.append(f'<th class="sub-head">{avg_a:.1f}坪</th>' if pd.notna(avg_a) else '<th class="sub-head">-</th>')
+        html.append('</tr>')
+        # 第三層：平均總價
+        html.append('<tr><th class="sub-head">平均總價</th>')
+        for u in units:
+            avg_t = pivot_src[pivot_src["橫軸戶別"] == u]["總價(萬)"].mean()
+            html.append(f'<th class="sub-head">{avg_t:,.0f}萬</th>' if pd.notna(avg_t) else '<th class="sub-head">-</th>')
+        html.append('</tr></thead><tbody>')
 
-        vmin = val_matrix.min().min()
-        vmax = val_matrix.max().max()
-        def color_cell(val_series):
-            col_name = val_series.name
-            styles = []
-            for idx in val_series.index:
-                v = val_matrix.loc[idx, col_name] if col_name in val_matrix.columns else None
-                if pd.isna(v) or vmax == vmin:
-                    styles.append("background-color: #FFFFFF; color: #0F172A;")
+        # 樓層連續由最高樓排至 1F
+        for f in range(max_f, 0, -1):
+            html.append(f'<tr><td class="floor-col">{f}F</td>')
+            for u in units:
+                sub = pivot_src[(pivot_src["樓層數"] == f) & (pivot_src["橫軸戶別"] == u)]
+                if len(sub) > 0:
+                    row = sub.iloc[0]
+                    unit_p = row["扣車位單價"]
+                    ym = str(row["交易年月"])
+                    note = str(row.get("備註", "")) if pd.notna(row.get("備註")) else ""
+                    tag = ""
+                    for t in ["露", "特", "裝"]:
+                        if t in note:
+                            tag = f"({t})"
+                            break
+                    cls = "price-2026" if ("2026" in ym or "115" in ym) else "price-old"
+                    html.append(f'<td class="{cls}">{unit_p:.2f}萬{tag}</td>')
                 else:
-                    ratio = (v - vmin) / (vmax - vmin)
-                    if ratio >= 0.5:
-                        alpha = 0.08 + (ratio - 0.5) * 0.35
-                        styles.append(f"background-color: rgba(244, 63, 94, {alpha:.2f}); color: #0F172A; font-weight: 600;")
-                    else:
-                        alpha = 0.08 + (0.5 - ratio) * 0.25
-                        styles.append(f"background-color: rgba(59, 130, 246, {alpha:.2f}); color: #0F172A; font-weight: 600;")
-            return styles
-
-        styled = disp_matrix.style.apply(color_cell, axis=0).set_properties(**{"text-align": "center"})
-        st.dataframe(styled, use_container_width=True, height=480)
+                    html.append('<td></td>')
+            html.append('</tr>')
+        html.append('</tbody></table></div>')
+        st.markdown("".join(html), unsafe_allow_html=True)
     else:
         st.info("目前篩選條件下無交易資料可繪製矩陣。")
 
@@ -467,3 +477,33 @@ with tab3:
                 st.success(f"已記錄：{datetime.now().strftime('%Y-%m-%d %H:%M')} ｜ {editor} 修正 [{selected_case}] {addr} → {note_text}")
             else:
                 st.error("請填寫修改人員與修正內容。")
+
+with tab4:
+    # --- 3. 自動抓取地產新聞 ---
+    st.markdown("#### 台灣地產與房市即時新聞")
+    n_col1, n_col2 = st.columns([3, 1.5])
+    with n_col1:
+        news_topic = st.radio(
+            "新聞主題",
+            ["雙北房市最新動態", "預售屋與實價登錄", f"搜尋「{selected_case}」相關新聞"],
+            horizontal=True,
+            label_visibility="collapsed"
+        )
+    if news_topic == "雙北房市最新動態":
+        q = "台北 新北 房市 建案"
+    elif news_topic == "預售屋與實價登錄":
+        q = "台灣 預售屋 實價登錄 房價"
+    else:
+        q = f"{selected_case} 建案 房地產"
+
+    news_list = fetch_real_estate_news(q)
+    if news_list:
+        for item in news_list:
+            st.markdown(f"""
+            <div class="news-card">
+                <a class="news-title" href="{item['link']}" target="_blank">{item['title']}</a>
+                <div class="news-meta">{item['source']} &nbsp;·&nbsp; {item['pub_date']}</div>
+            </div>
+            """, unsafe_allow_html=True)
+    else:
+        st.info("目前暫時查無相關新聞或連線逾時，請稍後再試。")
