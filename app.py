@@ -359,7 +359,7 @@ def auto_fill_spec_with_search(case_name, dist):
     請透過 Google 搜尋查詢台灣建案「{case_name}」（位於 {dist}）的公開規格表（參考 591、樂居、好房網或建商官網）。
     請只回傳合法 JSON 物件（不要有 ```json 標記或多餘文字），欄位如下；若真的完全查無資料請填空字串 ""：
     {{
-        "投資興建": "", "基地位置": "", "使用分區": "", "基地面積": "",
+        "建照/使照號碼": "", "投資興建": "", "基地位置": "", "使用分區": "", "基地面積": "",
         "建築設計": "", "營造公司": "", "房屋結構": "", "樓層規劃": "",
         "棟戶規劃": "", "坪數規劃": "", "公設比": "", "完工日期": "",
         "推案時間": "", "個案特色": "請列出 2 點生活圈、交通或產品特色，中間用換行符號分隔"
@@ -847,7 +847,7 @@ for key, path in [("live_df", CACHE_FILE), ("ntpc_lic_df", NTPC_LIC_CACHE), ("tp
 
 lic_map = load_json_cache(LIC_MAP_FILE)
 
-# --- 側邊欄 ---
+# --- 側邊欄（一鍵同時同步雙北實登＋建照使照）---
 with st.sidebar:
     st.markdown("### 🎨 簡報版型切換（5 種）")
     chosen_theme = st.selectbox(
@@ -873,8 +873,8 @@ with st.sidebar:
                 f"{label}：{datetime.fromtimestamp(os.path.getmtime(path)).strftime('%Y-%m-%d %H:%M')}"
             )
 
-    if st.button(f"🔄 同步雙北實登 (114–{current_roc}年)", use_container_width=True):
-        with st.spinner("下載雙北實登資料中..."):
+    if st.button(f"🔄 一鍵同步雙北實登＋建照使照 (114–{current_roc}年)", use_container_width=True):
+        with st.spinner("同步雙北實登與建照使照中..."):
             live = fetch_moi_opendata()
             if not live.empty:
                 st.session_state["live_df"] = live
@@ -882,12 +882,11 @@ with st.sidebar:
             else:
                 st.warning("內政部伺服器未回傳有效資料。")
 
-    if st.button("🏛️ 同步雙北建照使照", use_container_width=True):
-        with st.spinner("下載雙北建照與使照開放資料..."):
             ntpc_df = fetch_ntpc_licenses()
             if not ntpc_df.empty:
                 st.session_state["ntpc_lic_df"] = ntpc_df
                 st.success(f"新北建照更新：共 {len(ntpc_df)} 筆")
+
             tpe_df = fetch_tpe_licenses()
             if not tpe_df.empty:
                 st.session_state["tpe_lic_df"] = tpe_df
@@ -907,7 +906,7 @@ ntpc_lic_df = st.session_state.get("ntpc_lic_df", pd.DataFrame())
 tpe_lic_df = st.session_state.get("tpe_lic_df", pd.DataFrame())
 
 if df.empty:
-    st.info(f"請展開左側欄點擊「🔄 同步雙北實登 (114–{current_roc}年)」載入資料。")
+    st.info(f"請展開左側欄點擊「🔄 一鍵同步雙北實登＋建照使照 (114–{current_roc}年)」載入資料。")
     st.stop()
 
 for col in ["總價(萬)", "建坪", "扣車位單價", "車位價(萬)"]:
@@ -1193,10 +1192,14 @@ with tab1:
                 latest_roc_yr = int(latest_ym[:4]) - 1911 if latest_ym[:4].isdigit() else 115
                 park_part = f"，車位均{park_avg:.0f}萬" if park_avg > 0 else ""
                 auto_price_str = f"{latest_roc_yr}年實登{n_filtered}筆均{avg_unit:.1f}萬{park_part}"
+
+                lic_no = matched_lic.get("license_number", "") if matched_lic else ""
                 lic_prop = matched_lic.get("proprietor", "") if matched_lic else ""
                 lic_zone = matched_lic.get("land_use_zoning", "") if matched_lic else ""
                 lic_stories = matched_lic.get("number_of_stories", "") if matched_lic else ""
+
                 spec_items = [
+                    ("建照/使照號碼", ov.get("建照/使照號碼") or lic_no or "待確認", False),
                     ("投資興建", ov.get("投資興建") or lic_prop or "待確認", True),
                     ("基地位置", ov.get("基地位置") or spec.get("基地位置", "待確認"), False),
                     ("使用分區", ov.get("使用分區") or lic_zone or "待確認", False),
@@ -1226,6 +1229,32 @@ with tab1:
                     + "</div>",
                     unsafe_allow_html=True,
                 )
+
+                if matched_lic:
+                    if match_status == "locked":
+                        st.caption("✅ 執照已由本機對照表鎖定。")
+                    elif match_status in ["auto_exact", "auto_road"]:
+                        st.caption("✅ 執照已依路段／樓層自動比對並存入對照表。")
+                elif match_status == "no_data":
+                    st.caption("※ 尚未同步建照／使照快取，可按左側一鍵同步按鈕。")
+                elif match_status == "not_found":
+                    st.caption("※ 公開執照快取暫無同路段吻合紀錄（預售案可能尚未核發使照）。")
+
+                if match_status == "multi" and len(cand_df) > 1:
+                    with st.expander("🏛️ 同路段有多筆執照，點選正確一筆永久鎖定"):
+                        opts = {
+                            f"{r.get('license_number','')}｜{r.get('proprietor','')}｜{r.get('number_of_stories','')}層｜{str(r.get('building_site',''))[:18]}": str(
+                                r.get("license_number", "")
+                            )
+                            for _, r in cand_df.iterrows()
+                        }
+                        chosen = st.selectbox("選擇對應執照", list(opts.keys()), key=f"sel_lic_{selected_case}")
+                        if st.button("💾 鎖定此執照", key=f"btn_lic_{selected_case}", use_container_width=True):
+                            lic_map[selected_case] = opts[chosen]
+                            save_json_cache(LIC_MAP_FILE, lic_map)
+                            st.success("已鎖定！下次開啟自動帶出。")
+                            st.rerun()
+
                 feat_text = ov.get("個案特色", "")
                 st.markdown('<div class="spec-section-title">➢ 個案特色</div>', unsafe_allow_html=True)
                 if feat_text.strip():
@@ -1257,6 +1286,7 @@ with tab1:
                             st.rerun()
                 with st.expander("✏️ 編輯 / 補齊此建案基本資料與特色"):
                     with st.form(key=f"spec_form_{selected_case}"):
+                        e_lic = st.text_input("建照/使照號碼", value=ov.get("建照/使照號碼", lic_no))
                         e_inv = st.text_input("投資興建", value=ov.get("投資興建", lic_prop))
                         e_loc = st.text_input("基地位置", value=ov.get("基地位置", spec.get("基地位置", "")))
                         e_zone = st.text_input("使用分區", value=ov.get("使用分區", lic_zone))
@@ -1275,6 +1305,7 @@ with tab1:
                         e_feat = st.text_area("個案特色（一行一點）", value=ov.get("個案特色", ""), height=90)
                         if st.form_submit_button("💾 永久儲存基本資料", use_container_width=True):
                             spec_overrides[selected_case] = {
+                                "建照/使照號碼": e_lic,
                                 "投資興建": e_inv,
                                 "基地位置": e_loc,
                                 "使用分區": e_zone,
