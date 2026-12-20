@@ -913,11 +913,15 @@ with st.sidebar:
             if not ntpc_df.empty:
                 st.session_state["ntpc_lic_df"] = ntpc_df
                 st.success(f"新北建照更新：共 {len(ntpc_df)} 筆")
+            else:
+                st.warning("新北建照 API 暫無回傳資料，保留既有快取。")
 
             tpe_df = fetch_tpe_licenses()
             if not tpe_df.empty:
                 st.session_state["tpe_lic_df"] = tpe_df
                 st.success(f"台北使照更新：共 {len(tpe_df)} 筆")
+            else:
+                st.caption("※ 台北使照開放資料 API 目前無回傳。")
 
     if st.button("🧹 清除舊地圖座標快取", use_container_width=True):
         if os.path.exists(GEO_CACHE_FILE):
@@ -1188,7 +1192,7 @@ with tab1:
                     tooltip=f"{r['建案名稱']}｜{r['平均單價']:.1f}萬/坪（{r['成交筆數']}戶）",
                     icon=folium.DivIcon(html=tag_html),
                 ).add_to(m)
-            st_folium(m, use_container_width=True, height=440, returned_objects=[])
+            st_folium(m, width=None, height=440, key="area_map", returned_objects=[])
             st.caption(f"已定位 {len(markers_data)} / {min(len(proj_stats), 60)} 個建案（未命中者將不標示）。")
     else:
         row2_left, row2_right = st.columns(
@@ -1383,7 +1387,7 @@ with tab1:
                     ).add_to(mini_m)
                 folium.LayerControl().add_to(mini_m)
                 st.markdown('<div class="spec-section-title">➢ 基地位置與地籍分界</div>', unsafe_allow_html=True)
-                st_folium(mini_m, use_container_width=True, height=260, returned_objects=[])
+                st_folium(mini_m, width=None, height=260, key=f"mini_map_{norm_selected_case}", returned_objects=[])
                 if not coord:
                     st.caption("※ 尚未取得此案精準座標，目前已顯示預設中心，可於下方手動修正。")
                 with st.expander("📍 手動修正此建案座標（貼上 Google Maps 經緯度）"):
@@ -1473,14 +1477,33 @@ with tab2:
     st.dataframe(case_df, use_container_width=True, hide_index=True)
 
 with tab3:
-    for item in fetch_real_estate_news(
-        f"{selected_case} 建案 房地產" if not is_area_view else "台北 新北 房市 建案"
-    ):
-        st.markdown(
-            f'<div class="news-card"><a class="news-title" href="{item["link"]}" target="_blank">'
-            f'{item["title"]}</a><div class="news-meta">{item["source"]} · {item["pub_date"]}</div></div>',
-            unsafe_allow_html=True,
-        )
+    st.markdown("#### 地產與國際宏觀房市新聞")
+    case_search_label = (
+        "搜尋「雙北建案」相關新聞" if is_area_view else f"搜尋「{selected_case}」相關新聞"
+    )
+    news_topic = st.radio(
+        "新聞主題",
+        ["雙北房市最新動態", "國際新聞（台灣房地產相關）", case_search_label],
+        horizontal=True,
+        label_visibility="collapsed",
+    )
+    if news_topic == "雙北房市最新動態":
+        q = "台北 新北 房市 建案"
+    elif news_topic == "國際新聞（台灣房地產相關）":
+        q = "(Fed 降息 OR 聯準會 OR 關稅 OR 央行 OR 日圓) 台灣 房地產 房市"
+    else:
+        q = f"{selected_case} 建案 房地產" if not is_area_view else f"{dist_label} 建案 房地產"
+
+    news_list = fetch_real_estate_news(q)
+    if news_list:
+        for item in news_list:
+            st.markdown(
+                f'<div class="news-card"><a class="news-title" href="{item["link"]}" target="_blank">'
+                f'{item["title"]}</a><div class="news-meta">{item["source"]} · {item["pub_date"]}</div></div>',
+                unsafe_allow_html=True,
+            )
+    else:
+        st.info("目前暫時查無相關新聞，請稍後再試或切換其他主題。")
 
 with tab4:
     if st.button("✨ 生成 150 字內簡報摘要", use_container_width=True):
