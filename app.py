@@ -13,7 +13,7 @@ import google.generativeai as genai
 # --- 網頁設定 ---
 st.set_page_config(page_title="甲桂林廣告雙北實登｜業主報告版", layout="wide")
 
-# --- 自訂 CSS：白底圓角卡片＋標準銷控表＋簡報式基本資料 ---
+# --- 自訂 CSS：白底圓角卡片＋標準銷控表 ---
 st.markdown("""
 <style>
     .block-container { padding-top: 1.8rem; padding-bottom: 2.5rem; max-width: 1260px; }
@@ -66,30 +66,9 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # --- 讀取 Secrets ---
-SHEET_URL = st.secrets.get("SHEET_URL", "")
 GEMINI_API_KEY = st.secrets.get("GEMINI_API_KEY", "")
 if GEMINI_API_KEY:
     genai.configure(api_key=GEMINI_API_KEY)
-
-# --- 讀取 Google 試算表 ---
-def get_sheet_csv_url(sheet_url, sheet_name="實登原始資料"):
-    match = re.search(r"/d/([a-zA-Z0-9-_]+)", sheet_url)
-    if not match:
-        return None
-    return f"https://docs.google.com/spreadsheets/d/{match.group(1)}/gviz/tq?tqx=out:csv&sheet={sheet_name}"
-
-@st.cache_data(ttl=60)
-def load_data(sheet_url):
-    csv_url = get_sheet_csv_url(sheet_url, "實登原始資料")
-    if csv_url:
-        try:
-            return pd.read_csv(csv_url)
-        except Exception:
-            pass
-    return pd.DataFrame(columns=[
-        "建案名稱", "行政區", "交易年月", "門牌", "戶號", "樓層", "總價(萬)",
-        "建坪", "車位價(萬)", "車位坪", "扣車位單價", "格局", "備註", "是否排除"
-    ])
 
 # --- 民國年月轉西元 YYYY-MM ---
 def format_ym(raw_date_str):
@@ -100,16 +79,16 @@ def format_ym(raw_date_str):
         return f"{roc_y + 1911}-{m}"
     return str(raw_date_str)[:7]
 
-# --- 精準清理戶號（保留 A1、A2、A10、B3，只移除 -07F / 12F / 號 等樓層尾綴）---
+# --- 精準清理戶號（A1-07F號 -> A1；A10-12F號 -> A10；C棟02F號 -> C棟）---
 def clean_unit_no(raw_unit):
     if pd.isna(raw_unit):
         return ""
     u = str(raw_unit).strip()
-    # 移除如 "-07F號"、"-12F"、"09F號"、"12樓"
+    # 1. 有 "-" 先取前半段（例：A1-07F號 -> A1、A10-05F號 -> A10）
     if "-" in u:
         u = u.split("-")[0].strip()
-    u = re.sub(r"\d+F號?$", "", u, flags=re.IGNORECASE)
-    u = re.sub(r"\d+樓號?$", "", u)
+    # 2. 移除如 "02F號"、"12F"、"09樓" 等樓層尾綴（例：C棟02F號 -> C棟）
+    u = re.sub(r"\d{1,2}\s*[Ff樓]\s*號?$", "", u)
     u = u.replace("號", "").strip()
     return u
 
@@ -119,7 +98,7 @@ def natural_sort_key(s):
 
 # --- 自動抓取 Google 新聞 RSS ---
 @st.cache_data(ttl=600)
-def fetch_real_estate_news(query):
+def fetch_real_estate_news(query, max_items=15):
     encoded_q = urllib.parse.quote(query)
     url = f"https://news.google.com/rss/search?q={encoded_q}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
     try:
@@ -127,24 +106,39 @@ def fetch_real_estate_news(query):
         resp.raise_for_status()
         root = ET.fromstring(resp.content)
         items = []
-        for item in root.findall("./channel/item")[:15]:
+        for item in root.findall("./channel/item")[:max_items]:
             title = item.findtext("title", "")
             link = item.findtext("link", "")
             pub_date = item.findtext("pubDate", "")
             source = item.findtext("source", "新聞來源")
-            items.append({"title": title, "link": link, "pub_date": pub_date[:16], "source": source})
+            desc = re.sub(r"<[^>]+>", "", item.findtext("description", ""))
+            items.append({"title": title, "link": link, "pub_date": pub_date[:16], "source": source, "desc": desc})
         return items
     except Exception:
         return []
 
-# --- AI 聯網多方比較彙整建案基本資料（不限 591，自動搜尋樂居/好房網/建商官網/新聞）---
+# --- 直接上網搜集建案公開片段，再由 Gemini 交叉彙整（免試算表、真實聯網）---
 @st.cache_data(ttl=3600)
 def get_ai_basic_info(case_name, dist, first_ym, deal_summary_str):
-    info_prompt = f"""
-    你是專業房地產代銷研究員。請透過網路搜尋多方比較公開資訊（包含樂居、591、好房網、建商官網、財經新聞等），整理台灣建案「{case_name}」（位於{dist}）的基本資料與個案特色。
-    不要只查 591，只要網路上查得到的真實數據請直接填入；若多方查證後仍無公開資訊才填「待確認」。不要寫銷售率。
+    # 透過多組關鍵字抓取公開報導與網頁標題/摘要
+    snippets = []
+    for kw in [
+        f'"{case_name}" 基地面積 投資興建 樓層',
+        f'"{case_name}" 公設比 總戶數 坪數 完工',
+        f'"{case_name}" {dist} 建案'
+    ]:
+        for item in fetch_real_estate_news(kw, max_items=8):
+            snippets.append(f"- [{item['source']}] {item['title']}：{item['desc'][:140]}")
+    web_context = "\n".join(dict.fromkeys(snippets)) if snippets else "（目前未搜集到相關公開新聞片段，請依已知公開資料整理）"
 
-    請嚴格使用以下 Markdown 條列格式輸出（每一項換行）：
+    info_prompt = f"""
+    你是專業房地產代銷研究員。以下是剛從網路上即時抓取到關於「{case_name}」（位於 {dist}）的公開報導片段：
+    {web_context}
+
+    請綜合上述網路資料與公開房市資訊，多方比對並整理「{case_name}」的基本資料與個案特色。
+    不確定或查無依據的項目請寫「待確認」，切勿編造矛盾數字，也不要寫銷售率。
+
+    請嚴格使用以下 Markdown 條列格式輸出（每一項獨立換行）：
 
     #### ➤ 基本資料
     - **投資興建**：
@@ -163,17 +157,80 @@ def get_ai_basic_info(case_name, dist, first_ym, deal_summary_str):
     - **推案時間**：{first_ym}（依首筆實價登錄年月）
 
     #### ➤ 個案特色
-    - （請列出 2～3 點該案或該生活圈最具代表性的交通、學區、商業或產品特色）
+    - （請列出 2～3 點該案或生活圈最具代表性的交通、學區、商業或產品特色）
     """
-    model = genai.GenerativeModel("gemini-3.5-flash-lite")
-    try:
-        # 啟用 Google 聯網搜尋
-        res = model.generate_content(info_prompt, tools=[{"google_search": {}}])
-        return res.text
-    except Exception:
-        # 若當前 SDK 版本不支援字典格式，自動退回純文字生成
-        res = model.generate_content(info_prompt)
-        return res.text
+    res = genai.GenerativeModel("gemini-3.5-flash-lite").generate_content(info_prompt)
+    return res.text
+
+# --- 解析手動上傳的內政部 Excel（相容「偉鉅中山双匯.xlsx」這類表頭在第 2 列的格式）---
+def parse_uploaded_excel(file_obj):
+    if file_obj.name.endswith(".csv"):
+        raw = pd.read_csv(file_obj)
+    else:
+        raw = pd.read_excel(file_obj)
+        # 偵測是否為內政部匯出檔（第 1 列為長標題，第 2 列才是「建物坐落、棟及號、建案名稱...」）
+        first_col_name = str(raw.columns[0])
+        if "預售屋案件" in first_col_name or "資料來源" in first_col_name or "Unnamed" in str(raw.columns[1]):
+            file_obj.seek(0)
+            raw = pd.read_excel(file_obj, skiprows=1)
+
+    # 清理欄位名稱換行與空白
+    raw.columns = [re.sub(r"\s+", "", str(c)) for c in raw.columns]
+
+    # 如果已經是清洗好的標準格式就直接回傳
+    if "扣車位單價" in raw.columns and "交易年月" in raw.columns:
+        return raw
+
+    cleaned_rows = []
+    for _, row in raw.iterrows():
+        try:
+            case_name = str(row.get("建案名稱", "未命名")).strip()
+            addr = str(row.get("建物坐落", row.get("土地位置建物門牌", ""))).strip()
+            unit_clean = clean_unit_no(row.get("棟及號", ""))
+            ym_str = format_ym(row.get("交易日期", row.get("交易年月日", "")))
+            if len(ym_str) >= 4 and ym_str[:4].isdigit() and int(ym_str[:4]) < 2025:
+                continue
+
+            total_price = pd.to_numeric(row.get("總價(萬元)", 0), errors="coerce") or 0
+            total_area = pd.to_numeric(row.get("總面積(坪)", 0), errors="coerce") or 0
+            park_price = pd.to_numeric(row.get("車位總價(萬元)", 0), errors="coerce") or 0
+            unit_price = pd.to_numeric(row.get("單價(萬元/坪)", 0), errors="coerce") or 0
+
+            # 解析樓層（例： "2/15" -> "2F"）
+            floor_raw = str(row.get("樓別/樓高", row.get("移轉層次", ""))).strip()
+            floor = floor_raw.split("/")[0].strip() if "/" in floor_raw else floor_raw
+
+            cancel_str = str(row.get("解約情形", ""))
+            note = str(row.get("備註", "")) if pd.notna(row.get("備註")) else ""
+            tags = []
+            if "露" in note: tags.append("露")
+            if "裝" in note: tags.append("裝")
+            if "特殊" in note or "親友" in note: tags.append("特")
+            is_excluded = "是" if ("解約" in cancel_str or "解約" in note or floor in ["1", "一層"]) else "否"
+
+            # 粗略抓取行政區
+            dist_match = re.search(r"([^\s]{2,3}[市縣]?[^\s]{2,3}[區鄉鎮市])", addr)
+            dist = dist_match.group(1) if dist_match else "手動上傳"
+
+            cleaned_rows.append({
+                "建案名稱": case_name,
+                "行政區": dist,
+                "交易年月": ym_str,
+                "門牌": addr,
+                "戶號": unit_clean,
+                "樓層": floor,
+                "總價(萬)": round(float(total_price), 1),
+                "建坪": round(float(total_area), 2),
+                "車位價(萬)": round(float(park_price), 1),
+                "車位坪": 0.0,
+                "扣車位單價": round(float(unit_price), 2),
+                "格局": str(row.get("建物格局", "")),
+                "備註": "+".join(tags) if tags else note[:20],
+                "是否排除": is_excluded
+            })
+        except Exception:
+            continue
+    return pd.DataFrame(cleaned_rows)
 
 # --- 解析並清洗內政部雙北 CSV（含純戶號清洗與過濾 113 年以前資料）---
 def parse_moi_zip(content_bytes):
@@ -189,7 +246,6 @@ def parse_moi_zip(content_bytes):
         for _, row in raw_df.iterrows():
             try:
                 ym_str = format_ym(row.get("交易年月日", ""))
-                # 強制排除 114 年（2025年）以前的舊交易資料
                 if len(ym_str) >= 4 and ym_str[:4].isdigit() and int(ym_str[:4]) < 2025:
                     continue
 
@@ -208,7 +264,6 @@ def parse_moi_zip(content_bytes):
                 floor = str(row.get("移轉層次", ""))
                 is_excluded = "是" if ("解約" in note or ("商業" in main_use and "一層" in floor) or floor == "一層") else "否"
                 dist = f"{city_name}{str(row.get('鄉鎮市區', ''))}"
-
                 unit_clean = clean_unit_no(row.get("棟及號", ""))
 
                 cleaned_rows.append({
@@ -277,14 +332,14 @@ with st.sidebar:
 
 # --- 載入資料 ---
 if uploaded_file is not None:
-    df = pd.read_excel(uploaded_file) if uploaded_file.name.endswith(".xlsx") else pd.read_csv(uploaded_file)
+    df = parse_uploaded_excel(uploaded_file)
 elif "live_df" in st.session_state:
     df = st.session_state["live_df"]
 else:
-    df = load_data(SHEET_URL)
+    df = pd.DataFrame()
 
 if df.empty:
-    st.info(f"目前尚無資料，請展開左側欄點擊「同步雙北實登 (114–{current_roc}年)」或上傳 Excel 檔案。")
+    st.info(f"請展開左側欄點擊「🔄 同步雙北實登 (114–{current_roc}年)」，或直接拖入內政部下載的實登 Excel 檔案。")
     st.stop()
 
 # 數值與時間欄位整理（強制從 114 年起算）
@@ -459,10 +514,10 @@ with tab1:
             st.link_button("🔍 外部網站核對原案", f"https://www.google.com/search?q={search_q}", use_container_width=True)
 
         if not GEMINI_API_KEY:
-            st.warning("請至 Streamlit 後台 Manage app → Settings → Secrets 新增 GEMINI_API_KEY，即可自動顯示完整基本資料。")
+            st.warning("請至 Streamlit 後台 Manage app → Settings → Secrets 新增 GEMINI_API_KEY，即可自動上網整理完整基本資料。")
         else:
             deal_str = f"實登 {n_filtered} 筆，均價 {avg_unit:.1f} 萬/坪{park_str}"
-            with st.spinner(f"正在聯網搜尋並比對「{selected_case}」公開基本資料..."):
+            with st.spinner(f"正在上網搜集「{selected_case}」公開資訊並交叉彙整..."):
                 try:
                     info_md = get_ai_basic_info(selected_case, district, first_ym, deal_str)
                     with st.container(border=True):
@@ -479,7 +534,7 @@ with tab3:
     if is_area_view:
         st.info("請在上方搜尋列選擇「單一建案」，即可檢視該建案的樓層×戶號銷控表。")
     elif n_filtered > 0:
-        st.caption("紅字粗體代表 2026（115年）成交，黑字代表 2025（114年）成交；已保留完整戶號（A1、A2、A10...）垂直排列。")
+        st.caption("紅字粗體代表 2026（115年）成交，黑字代表 2025（114年）成交；已保留完整戶號（A1、A2、A10、C棟...）垂直排列。")
         pivot_src = case_df.copy()
 
         def parse_floor_num(f_str):
@@ -499,9 +554,7 @@ with tab3:
 
         pivot_src["樓層數"] = pivot_src["樓層"].apply(parse_floor_num)
 
-        if "戶別" in pivot_src.columns and pivot_src["戶別"].astype(str).str.strip().replace("nan", "").ne("").any():
-            pivot_src["橫軸戶別"] = pivot_src["戶別"].apply(clean_unit_no)
-        elif "戶號" in pivot_src.columns and pivot_src["戶號"].astype(str).str.strip().replace("nan", "").ne("").any():
+        if "戶號" in pivot_src.columns and pivot_src["戶號"].astype(str).str.strip().replace("nan", "").ne("").any():
             pivot_src["橫軸戶別"] = pivot_src["戶號"].apply(clean_unit_no)
         elif pivot_src["門牌"].astype(str).str.contains(r"\d+號").any():
             pivot_src["橫軸戶別"] = pivot_src["門牌"].apply(lambda a: re.search(r"(\d+號)", str(a)).group(1) if re.search(r"(\d+號)", str(a)) else str(a)[-4:])
