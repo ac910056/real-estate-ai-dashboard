@@ -266,6 +266,17 @@ client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 BLDG_PALETTE = ["#F3F1EC", "#EFE7DA", "#E9EDF0", "#F2E8E5", "#E8ECE6", "#ECE8F0"]
 
+_FULL_TO_HALF = str.maketrans(
+    "０１２３４５６７８９ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ－",
+    "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-",
+)
+
+
+def normalize_case_name(name):
+    s = str(name or "").strip().translate(_FULL_TO_HALF)
+    s = re.sub(r"\s+", "", s)
+    return s if s else "未命名"
+
 
 def format_ym(raw_date_str):
     s = re.sub(r"\D", "", str(raw_date_str))
@@ -378,7 +389,7 @@ def auto_fill_spec_with_search(case_name, dist):
 
 
 def _normalize_addr_for_geo(addr):
-    s = str(addr).strip().translate(str.maketrans("０１２３４５６７８９－", "0123456789-"))
+    s = str(addr).strip().translate(_FULL_TO_HALF)
     s = re.sub(r"\d+\s*[樓Ff層].*$", "", s)
     s = re.sub(r"之\d+", "", s)
     return re.sub(r"\(.*?\)|（.*?）", "", s).strip()
@@ -389,12 +400,13 @@ def _in_taipei_bounds(lat, lon):
 
 
 def geocode_address(addr, dist, geo_map, fallback_case_name=""):
-    manual_key = f"MANUAL::{fallback_case_name}".strip()
+    norm_case = normalize_case_name(fallback_case_name)
+    manual_key = f"MANUAL::{norm_case}".strip()
     if fallback_case_name and manual_key in geo_map:
         lat, lon = geo_map[manual_key]
         if _in_taipei_bounds(lat, lon):
             return [lat, lon]
-    key = f"{dist}_{fallback_case_name}_{addr}".strip()
+    key = f"{dist}_{norm_case}_{addr}".strip()
     if key in geo_map:
         lat, lon = geo_map[key]
         if _in_taipei_bounds(lat, lon):
@@ -523,8 +535,10 @@ def fetch_tpe_licenses():
 def match_license(case_name, district, addr, target_floor, lic_df, lic_map):
     if lic_df.empty:
         return None, pd.DataFrame(), "no_data"
-    if case_name in lic_map:
-        exact = lic_df[lic_df["license_number"].astype(str) == str(lic_map[case_name])]
+    norm_case = normalize_case_name(case_name)
+    saved_no = lic_map.get(norm_case) or lic_map.get(case_name)
+    if saved_no:
+        exact = lic_df[lic_df["license_number"].astype(str) == str(saved_no)]
         if len(exact) > 0:
             return exact.iloc[0].to_dict(), exact, "locked"
     if not addr:
@@ -545,14 +559,14 @@ def match_license(case_name, district, addr, target_floor, lic_df, lic_map):
         cand_f = cand[cand["number_of_stories"].apply(parse_floor_num) == target_floor]
         if len(cand_f) == 1:
             matched = cand_f.iloc[0].to_dict()
-            lic_map[case_name] = str(matched.get("license_number", ""))
+            lic_map[norm_case] = str(matched.get("license_number", ""))
             save_json_cache(LIC_MAP_FILE, lic_map)
             return matched, cand_f, "auto_exact"
         if len(cand_f) > 1:
             return cand_f.iloc[0].to_dict(), cand_f, "multi"
     if len(cand) == 1:
         matched = cand.iloc[0].to_dict()
-        lic_map[case_name] = str(matched.get("license_number", ""))
+        lic_map[norm_case] = str(matched.get("license_number", ""))
         save_json_cache(LIC_MAP_FILE, lic_map)
         return matched, cand, "auto_road"
     return cand.iloc[0].to_dict(), cand.head(15), "multi"
@@ -728,6 +742,7 @@ def build_styled_excel(case_name, pivot_src, units, bldg_groups, bldg_color_map,
 def parse_moi_zip(content_bytes):
     z = zipfile.ZipFile(io.BytesIO(content_bytes))
     cleaned_rows = []
+    skipped_rows = 0
     for prefix, city_name in [("a", "台北市"), ("f", "新北市")]:
         target_file = (
             f"{prefix}_lvr_land_b.csv"
@@ -773,8 +788,11 @@ def parse_moi_zip(content_bytes):
                     else "否"
                 )
                 raw_dong = str(row.get("棟及號", "")).strip() if pd.notna(row.get("棟及號")) else ""
+                raw_case = str(row.get("建案名稱", row.get("鄉鎮市區", "未命名")))
+                norm_case = normalize_case_name(raw_case)
                 cleaned_rows.append({
-                    "建案名稱": str(row.get("建案名稱", row.get("鄉鎮市區", "未命名"))),
+                    "建案名稱": norm_case,
+                    "原始建案名稱": raw_case.strip(),
                     "行政區": f"{city_name}{str(row.get('鄉鎮市區', ''))}",
                     "交易年月": ym_str,
                     "門牌": str(row.get("土地位置建物門牌", "")),
@@ -793,12 +811,14 @@ def parse_moi_zip(content_bytes):
                     "是否排除": is_excluded,
                 })
             except Exception:
+                skipped_rows += 1
                 continue
-    return pd.DataFrame(cleaned_rows)
+    return pd.DataFrame(cleaned_rows), skipped_rows
 
 
 def fetch_moi_opendata():
     dfs, ok_list, fail_list = [], [], []
+    total_skipped = 0
     with requests.Session() as sess:
         sess.headers.update({"User-Agent": "Mozilla/5.0"})
         for label, u in MOI_URLS:
@@ -807,13 +827,14 @@ def fetch_moi_opendata():
                 try:
                     resp = sess.get(u, timeout=45)
                     if resp.status_code == 200 and len(resp.content) > 1000:
-                        part = parse_moi_zip(resp.content)
+                        part, skipped = parse_moi_zip(resp.content)
+                        total_skipped += skipped
                         if not part.empty:
                             dfs.append(part)
-                            ok_list.append(f"{label}({len(part)}筆)")
+                            ok_list.append(f"{label}({len(part)}筆, 略過{skipped})")
                             success = True
                             break
-                        last_err = "檔案無資料"
+                        last_err = f"檔案無資料(略過{skipped})"
                     else:
                         last_err = f"HTTP {resp.status_code}"
                 except Exception as e:
@@ -828,8 +849,14 @@ def fetch_moi_opendata():
         st.warning("未成功下載期別：" + "、".join(fail_list))
     if not dfs:
         return pd.DataFrame()
-    combined = pd.concat(dfs, ignore_index=True).drop_duplicates(
+    combined = pd.concat(dfs, ignore_index=True)
+    before_cnt = len(combined)
+    combined = combined.drop_duplicates(
         subset=["建案名稱", "門牌", "原始棟及號", "戶號", "樓層", "交易年月", "總價(萬)", "建坪"]
+    )
+    after_cnt = len(combined)
+    st.caption(
+        f"對帳摘要：略過異常列數 {total_skipped} 筆｜去重前 {before_cnt} 筆 → 去重後 {after_cnt} 筆"
     )
     try:
         combined.to_pickle(CACHE_FILE)
@@ -909,6 +936,10 @@ if df.empty:
     st.info(f"請展開左側欄點擊「🔄 一鍵同步雙北實登＋建照使照 (114–{current_roc}年)」載入資料。")
     st.stop()
 
+if "建案名稱" in df.columns:
+    df = df.copy()
+    df["建案名稱"] = df["建案名稱"].apply(normalize_case_name)
+
 for col in ["總價(萬)", "建坪", "扣車位單價", "車位價(萬)"]:
     if col in df.columns:
         df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -986,7 +1017,8 @@ for idx, t_name in enumerate(THEMES.keys()):
         st.rerun()
 
 is_area_view = selected_case == "📊 【全區成交總覽 / 競品PK】"
-case_all = df.copy() if is_area_view else df[df["建案名稱"] == selected_case].copy()
+norm_selected_case = normalize_case_name(selected_case)
+case_all = df.copy() if is_area_view else df[df["建案名稱"] == norm_selected_case].copy()
 case_df = case_all.copy()
 if exclude_bad and "是否排除" in case_df.columns:
     case_df = case_df[case_df["是否排除"] != "是"]
@@ -1167,7 +1199,7 @@ with tab1:
                 spec, max_tf = build_spec_from_moi(case_df, district, first_ym, latest_ym)
                 is_tpe = "台北" in district or "臺北" in district
                 matched_lic, cand_df, match_status = match_license(
-                    selected_case,
+                    norm_selected_case,
                     district,
                     spec.get("基地位置", ""),
                     max_tf,
@@ -1175,7 +1207,7 @@ with tab1:
                     lic_map,
                 )
                 spec_overrides = load_json_cache(SPEC_OVERRIDE_FILE)
-                ov = spec_overrides.get(selected_case, {})
+                ov = spec_overrides.get(norm_selected_case) or spec_overrides.get(selected_case, {})
                 area_by_room = []
                 if n_filtered > 0 and "格局" in case_df.columns:
                     tmp_df = case_df.copy()
@@ -1249,9 +1281,9 @@ with tab1:
                             )
                             for _, r in cand_df.iterrows()
                         }
-                        chosen = st.selectbox("選擇對應執照", list(opts.keys()), key=f"sel_lic_{selected_case}")
-                        if st.button("💾 鎖定此執照", key=f"btn_lic_{selected_case}", use_container_width=True):
-                            lic_map[selected_case] = opts[chosen]
+                        chosen = st.selectbox("選擇對應執照", list(opts.keys()), key=f"sel_lic_{norm_selected_case}")
+                        if st.button("💾 鎖定此執照", key=f"btn_lic_{norm_selected_case}", use_container_width=True):
+                            lic_map[norm_selected_case] = opts[chosen]
                             save_json_cache(LIC_MAP_FILE, lic_map)
                             st.success("已鎖定！下次開啟自動帶出。")
                             st.rerun()
@@ -1267,7 +1299,7 @@ with tab1:
                     )
                 else:
                     st.caption("尚未填寫個案特色，可點擊下方按鈕自動搜尋補齊。")
-                if st.button("🔍 自動上網搜尋並補齊缺漏欄位", key=f"autofill_{selected_case}", use_container_width=True):
+                if st.button("🔍 自動上網搜尋並補齊缺漏欄位", key=f"autofill_{norm_selected_case}", use_container_width=True):
                     with st.spinner("透過 Google 搜尋建案規格表中..."):
                         found, err = auto_fill_spec_with_search(selected_case, district)
                         if err:
@@ -1277,16 +1309,16 @@ with tab1:
                                 else f"搜尋失敗：{err}"
                             )
                         elif found:
-                            cur = spec_overrides.get(selected_case, {})
+                            cur = spec_overrides.get(norm_selected_case, {})
                             for k, v in found.items():
                                 if v and not str(cur.get(k, "")).strip():
                                     cur[k] = str(v).strip()
-                            spec_overrides[selected_case] = cur
+                            spec_overrides[norm_selected_case] = cur
                             save_json_cache(SPEC_OVERRIDE_FILE, spec_overrides)
                             st.success("已自動搜尋並補齊欄位！")
                             st.rerun()
                 with st.expander("✏️ 編輯 / 補齊此建案基本資料與特色"):
-                    with st.form(key=f"spec_form_{selected_case}"):
+                    with st.form(key=f"spec_form_{norm_selected_case}"):
                         e_lic = st.text_input("建照/使照號碼", value=ov.get("建照/使照號碼", lic_no))
                         e_inv = st.text_input("投資興建", value=ov.get("投資興建", lic_prop))
                         e_loc = st.text_input("基地位置", value=ov.get("基地位置", spec.get("基地位置", "")))
@@ -1305,7 +1337,7 @@ with tab1:
                         e_launch = st.text_input("推案時間", value=ov.get("推案時間", f"{first_ym.replace('-', '年')}月"))
                         e_feat = st.text_area("個案特色（一行一點）", value=ov.get("個案特色", ""), height=90)
                         if st.form_submit_button("💾 永久儲存基本資料", use_container_width=True):
-                            spec_overrides[selected_case] = {
+                            spec_overrides[norm_selected_case] = {
                                 "建照/使照號碼": e_lic,
                                 "投資興建": e_inv,
                                 "基地位置": e_loc,
@@ -1327,7 +1359,7 @@ with tab1:
                             st.rerun()
                 geo_map = load_json_cache(GEO_CACHE_FILE)
                 coord = geocode_address(
-                    spec.get("基地位置", ""), district, geo_map, fallback_case_name=selected_case
+                    spec.get("基地位置", ""), district, geo_map, fallback_case_name=norm_selected_case
                 )
                 map_center = coord if coord else [25.0330, 121.5654]
                 mini_m = folium.Map(
@@ -1358,10 +1390,10 @@ with tab1:
                     col_lat, col_lon = st.columns(2)
                     def_lat = float(coord[0]) if coord else 25.0330
                     def_lon = float(coord[1]) if coord else 121.5654
-                    in_lat = col_lat.number_input("緯度 (lat)", value=def_lat, format="%.6f", key=f"lat_{selected_case}")
-                    in_lon = col_lon.number_input("經度 (lon)", value=def_lon, format="%.6f", key=f"lon_{selected_case}")
-                    if st.button("💾 儲存精準座標", key=f"save_geo_{selected_case}", use_container_width=True):
-                        geo_map[f"MANUAL::{selected_case}"] = [float(in_lat), float(in_lon)]
+                    in_lat = col_lat.number_input("緯度 (lat)", value=def_lat, format="%.6f", key=f"lat_{norm_selected_case}")
+                    in_lon = col_lon.number_input("經度 (lon)", value=def_lon, format="%.6f", key=f"lon_{norm_selected_case}")
+                    if st.button("💾 儲存精準座標", key=f"save_geo_{norm_selected_case}", use_container_width=True):
+                        geo_map[f"MANUAL::{norm_selected_case}"] = [float(in_lat), float(in_lon)]
                         save_json_cache(GEO_CACHE_FILE, geo_map)
                         st.success("已鎖定此建案座標！")
                         st.rerun()
