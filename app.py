@@ -1120,43 +1120,44 @@ with tab1:
                 )
                 .reset_index()
             )
+            markers_data = []
+            q1 = q2 = q3 = 0.0
             if len(proj_stats) > 0:
                 q1, q2, q3 = proj_stats["平均單價"].quantile([0.25, 0.5, 0.75]).tolist()
-                valid_coords, markers_data = [], []
                 for _, r in proj_stats.head(60).iterrows():
                     coord = geocode_address(r["門牌"], r["行政區"], geo_map, fallback_case_name=r["建案名稱"])
                     if coord:
-                        valid_coords.append(coord)
                         markers_data.append((r, coord))
-                center = (
-                    [
-                        sum(c[0] for c in valid_coords) / len(valid_coords),
-                        sum(c[1] for c in valid_coords) / len(valid_coords),
-                    ]
-                    if valid_coords
-                    else [25.0330, 121.5654]
+            center = (
+                [
+                    sum(c[0] for _, c in markers_data) / len(markers_data),
+                    sum(c[1] for _, c in markers_data) / len(markers_data),
+                ]
+                if markers_data
+                else [25.0330, 121.5654]
+            )
+            m = folium.Map(
+                location=center,
+                zoom_start=13 if selected_dists else 12,
+                tiles="[https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/](https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/){z}/{y}/{x}",
+                attr="內政部國土測繪中心",
+            )
+            for r, coord in markers_data:
+                color = get_price_color(r["平均單價"], q1, q2, q3)
+                tag_html = (
+                    f'<div style="display:inline-flex;align-items:center;gap:4px;background:#FFFFFF;'
+                    f'border:1.5px solid {color};border-radius:6px;padding:2px 6px;font-size:11px;'
+                    f'font-weight:700;color:#1E293B;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,0.18);">'
+                    f'<span style="width:7px;height:7px;border-radius:50%;background:{color};display:inline-block;"></span>'
+                    f'{r["建案名稱"]}｜{r["平均單價"]:.1f}萬</div>'
                 )
-                m = folium.Map(
-                    location=center,
-                    zoom_start=13 if selected_dists else 12,
-                    tiles="[https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/](https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/){z}/{y}/{x}",
-                    attr="內政部國土測繪中心",
-                )
-                for r, coord in markers_data:
-                    color = get_price_color(r["平均單價"], q1, q2, q3)
-                    tag_html = (
-                        f'<div style="display:inline-flex;align-items:center;gap:4px;background:#FFFFFF;'
-                        f'border:1.5px solid {color};border-radius:6px;padding:2px 6px;font-size:11px;'
-                        f'font-weight:700;color:#1E293B;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,0.18);">'
-                        f'<span style="width:7px;height:7px;border-radius:50%;background:{color};display:inline-block;"></span>'
-                        f'{r["建案名稱"]}｜{r["平均單價"]:.1f}萬</div>'
-                    )
-                    folium.Marker(
-                        location=coord,
-                        tooltip=f"{r['建案名稱']}｜{r['平均單價']:.1f}萬/坪（{r['成交筆數']}戶）",
-                        icon=folium.DivIcon(html=tag_html),
-                    ).add_to(m)
-                st_folium(m, width=None, height=440, returned_objects=[])
+                folium.Marker(
+                    location=coord,
+                    tooltip=f"{r['建案名稱']}｜{r['平均單價']:.1f}萬/坪（{r['成交筆數']}戶）",
+                    icon=folium.DivIcon(html=tag_html),
+                ).add_to(m)
+            st_folium(m, use_container_width=True, height=440, returned_objects=[])
+            st.caption(f"已定位 {len(markers_data)} / {min(len(proj_stats), 60)} 個建案（未命中者將不標示）。")
     else:
         row2_left, row2_right = st.columns(
             [1.15, 0.85] if T["editorial"] else [0.92, 1.28], gap="medium"
@@ -1328,28 +1329,31 @@ with tab1:
                 coord = geocode_address(
                     spec.get("基地位置", ""), district, geo_map, fallback_case_name=selected_case
                 )
+                map_center = coord if coord else [25.0330, 121.5654]
+                mini_m = folium.Map(
+                    location=map_center,
+                    zoom_start=17 if coord else 13,
+                    tiles="[https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/](https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/){z}/{y}/{x}",
+                    attr="內政部國土測繪中心",
+                )
+                folium.TileLayer(
+                    tiles="[https://wmts.nlsc.gov.tw/wmts/LANDSECT/default/GoogleMapsCompatible/](https://wmts.nlsc.gov.tw/wmts/LANDSECT/default/GoogleMapsCompatible/){z}/{y}/{x}",
+                    attr="NLSC 地籍圖",
+                    name="地籍分界",
+                    overlay=True,
+                    opacity=0.6,
+                ).add_to(mini_m)
                 if coord:
-                    mini_m = folium.Map(
-                        location=coord,
-                        zoom_start=17,
-                        tiles="[https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/](https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/){z}/{y}/{x}",
-                        attr="內政部國土測繪中心",
-                    )
-                    folium.TileLayer(
-                        tiles="[https://wmts.nlsc.gov.tw/wmts/LANDSECT/default/GoogleMapsCompatible/](https://wmts.nlsc.gov.tw/wmts/LANDSECT/default/GoogleMapsCompatible/){z}/{y}/{x}",
-                        attr="NLSC 地籍圖",
-                        name="地籍分界",
-                        overlay=True,
-                        opacity=0.6,
-                    ).add_to(mini_m)
                     folium.Marker(
                         location=coord,
                         tooltip=f"{selected_case}（{avg_unit:.1f}萬/坪）",
                         icon=folium.Icon(color="darkred", icon="home"),
                     ).add_to(mini_m)
-                    folium.LayerControl().add_to(mini_m)
-                    st.markdown('<div class="spec-section-title">➢ 基地位置與地籍分界</div>', unsafe_allow_html=True)
-                    st_folium(mini_m, width=None, height=260, returned_objects=[])
+                folium.LayerControl().add_to(mini_m)
+                st.markdown('<div class="spec-section-title">➢ 基地位置與地籍分界</div>', unsafe_allow_html=True)
+                st_folium(mini_m, use_container_width=True, height=260, returned_objects=[])
+                if not coord:
+                    st.caption("※ 尚未取得此案精準座標，目前已顯示預設中心，可於下方手動修正。")
                 with st.expander("📍 手動修正此建案座標（貼上 Google Maps 經緯度）"):
                     col_lat, col_lon = st.columns(2)
                     def_lat = float(coord[0]) if coord else 25.0330
