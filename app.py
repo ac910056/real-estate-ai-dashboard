@@ -80,19 +80,15 @@ def format_ym(raw_date_str):
         return f"{roc_y + 1911}-{m}"
     return str(raw_date_str)[:7]
 
-# --- 精準清理棟別與戶號 ---
-#   "A棟A3-17F號" -> "A棟A3"
-#   "E-02F號"     -> "E"
-#   "A11-12F號"   -> "A11"
+# --- 精準清理棟別與戶號（保護 A1、A2、A10、A11、A棟A3）---
 def clean_unit_no(raw_unit):
     if pd.isna(raw_unit):
         return ""
     u = str(raw_unit).strip()
     if "-" in u:
-        u = u.split("-")[0].strip()
+        return u.split("-")[0].strip()
     u = re.sub(r"\d{1,2}\s*[Ff樓]\s*號?$", "", u)
-    u = u.replace("號", "").strip()
-    return u
+    return u.replace("號", "").strip()
 
 # --- 提取分棟群組代碼（用來決定上色與粗分隔線位置）---
 def get_building_group(unit_label):
@@ -219,13 +215,15 @@ def parse_moi_zip(content_bytes):
                 floor = str(row.get("移轉層次", ""))
                 is_excluded = "是" if ("解約" in note or ("商業" in main_use and "一層" in floor) or floor == "一層") else "否"
                 dist = f"{city_name}{str(row.get('鄉鎮市區', ''))}"
-                unit_clean = clean_unit_no(row.get("棟及號", ""))
+                raw_dong = str(row.get("棟及號", "")).strip() if pd.notna(row.get("棟及號")) else ""
+                unit_clean = clean_unit_no(raw_dong)
 
                 cleaned_rows.append({
                     "建案名稱": str(row.get("建案名稱", row.get("鄉鎮市區", "未命名"))),
                     "行政區": dist,
                     "交易年月": ym_str,
                     "門牌": str(row.get("土地位置建物門牌", "")),
+                    "原始棟及號": raw_dong,
                     "戶號": unit_clean,
                     "樓層": floor,
                     "總價(萬)": round(total_price, 1),
@@ -295,9 +293,6 @@ if df.empty:
 for col in ["總價(萬)", "建坪", "扣車位單價", "車位價(萬)"]:
     if col in df.columns:
         df[col] = pd.to_numeric(df[col], errors="coerce")
-
-if "戶號" in df.columns:
-    df["戶號"] = df["戶號"].apply(clean_unit_no)
 
 df["交易年月"] = df["交易年月"].astype(str)
 df["西元年"] = df["交易年月"].str[:4]
@@ -503,8 +498,9 @@ with tab3:
 
         pivot_src["樓層數"] = pivot_src["樓層"].apply(parse_floor_num)
 
+        # 直接使用已清理完畢的戶號，不再重複清洗
         if "戶號" in pivot_src.columns and pivot_src["戶號"].astype(str).str.strip().replace("nan", "").ne("").any():
-            pivot_src["橫軸戶別"] = pivot_src["戶號"].apply(clean_unit_no)
+            pivot_src["橫軸戶別"] = pivot_src["戶號"].astype(str).str.strip()
         elif pivot_src["門牌"].astype(str).str.contains(r"\d+號").any():
             pivot_src["橫軸戶別"] = pivot_src["門牌"].apply(lambda a: re.search(r"(\d+號)", str(a)).group(1) if re.search(r"(\d+號)", str(a)) else str(a)[-4:])
         else:
@@ -570,6 +566,11 @@ with tab3:
             html.append('</tr>')
         html.append('</tbody></table></div>')
         st.markdown("".join(html), unsafe_allow_html=True)
+
+        # 除錯區塊：可展開核對原始「棟及號」欄位
+        with st.expander("🔍 查看此案原始「棟及號」對照（除錯用）"):
+            debug_cols = [c for c in ["樓層", "原始棟及號", "戶號", "門牌", "建坪", "扣車位單價"] if c in case_df.columns]
+            st.dataframe(case_df[debug_cols].head(30), use_container_width=True, hide_index=True)
     else:
         st.info("目前篩選條件下無交易資料可繪製銷控表。")
 
