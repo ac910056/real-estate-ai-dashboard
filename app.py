@@ -166,7 +166,7 @@ def parse_floor_num(f_str):
 
 BLDG_PALETTE = ["#F3F1EC", "#EFE7DA", "#E9EDF0", "#F2E8E5", "#E8ECE6", "#ECE8F0"]
 
-# --- 經緯度快取（免費 OSM Nominatim）---
+# --- 修正版經緯度快取（完整門牌優先＋雙北邊界檢查＋手動微調支援）---
 def load_geo_cache():
     if os.path.exists(GEO_CACHE_FILE):
         try:
@@ -183,28 +183,72 @@ def save_geo_cache(geo_map):
     except Exception:
         pass
 
-def geocode_address(addr, dist, geo_map):
-    key = f"{dist}_{addr}".strip()
+def _normalize_addr_for_geo(addr):
+    s = str(addr).strip()
+    trans = str.maketrans("０１２３４５６７８９－", "0123456789-")
+    s = s.translate(trans)
+    s = re.sub(r"\d+\s*[樓Ff層].*$", "", s)
+    s = re.sub(r"之\d+", "", s)
+    s = re.sub(r"\(.*?\)|（.*?）", "", s)
+    return s.strip()
+
+def _in_taipei_bounds(lat, lon):
+    return (24.65 <= lat <= 25.32) and (121.25 <= lon <= 122.05)
+
+def geocode_address(addr, dist, geo_map, fallback_case_name=""):
+    # 若手動鎖定過該建案名稱，優先回傳
+    manual_key = f"MANUAL::{fallback_case_name}".strip()
+    if fallback_case_name and manual_key in geo_map:
+        lat, lon = geo_map[manual_key]
+        if _in_taipei_bounds(lat, lon):
+            return [lat, lon]
+
+    key = f"{dist}_{fallback_case_name}_{addr}".strip()
     if key in geo_map:
-        return geo_map[key]
-    m = re.search(r"([^\s市縣區鄉鎮]{2,6}(?:路|街|大道|段))", str(addr))
-    query = f"{dist}{m.group(1)}" if m else dist
-    try:
-        url = "https://nominatim.openstreetmap.org/search"
-        resp = requests.get(
-            url,
-            params={"q": query, "format": "json", "limit": 1, "countrycodes": "tw"},
-            headers={"User-Agent": "jialin-real-estate-dashboard/1.0"},
-            timeout=10,
-        )
-        if resp.status_code == 200 and resp.json():
-            hit = resp.json()[0]
-            coord = [float(hit["lat"]), float(hit["lon"])]
-            geo_map[key] = coord
-            save_geo_cache(geo_map)
-            return coord
-    except Exception:
-        pass
+        lat, lon = geo_map[key]
+        if _in_taipei_bounds(lat, lon):
+            return [lat, lon]
+
+    clean_a = _normalize_addr_for_geo(addr)
+    queries = []
+    m_full = re.search(r"([^\s市縣區鄉鎮]+(?:路|街|大道|段)\d*巷?\d*弄?\d*號?)", clean_a)
+    if m_full and "號" in m_full.group(1):
+        queries.append(f"{dist} {m_full.group(1)}")
+    if fallback_case_name:
+        queries.append(f"{dist} {fallback_case_name}")
+    m_road = re.search(r"([^\s市縣區鄉鎮]{2,6}(?:路|街|大道|段))", clean_a)
+    if m_road:
+        queries.append(f"{dist} {m_road.group(1)}")
+
+    url = "https://nominatim.openstreetmap.org/search"
+    headers = {"User-Agent": "jialin-real-estate-dashboard/2.0"}
+
+    for q in queries:
+        try:
+            resp = requests.get(
+                url,
+                params={
+                    "q": q,
+                    "format": "json",
+                    "limit": 1,
+                    "countrycodes": "tw",
+                    "viewbox": "121.25,25.32,122.05,24.65",
+                    "bounded": 1,
+                },
+                headers=headers,
+                timeout=8,
+            )
+            if resp.status_code == 200 and resp.json():
+                hit = resp.json()[0]
+                lat, lon = float(hit["lat"]), float(hit["lon"])
+                if _in_taipei_bounds(lat, lon):
+                    coord = [lat, lon]
+                    geo_map[key] = coord
+                    save_geo_cache(geo_map)
+                    return coord
+            time.sleep(0.25)
+        except Exception:
+            continue
     return None
 
 def get_price_color(price, q1, q2, q3):
@@ -256,7 +300,6 @@ def fetch_ntpc_licenses():
     return df_lic
 
 def fetch_tpe_licenses():
-    """抓取臺北市資料大平臺使照摘要並統一欄位名稱"""
     url = "https://data.taipei/api/v1/dataset/3c1f6c4a-9f8e-4d2b-8a1e-1d2c3b4a5e6f?scope=resourceAquire"
     rows = []
     try:
@@ -528,6 +571,7 @@ def parse_moi_zip(content_bytes):
         if target_file not in z.namelist():
             continue
         with z.open(target_file) as f:
+            # 修正 115S1 Error tokenizing data. C error
             raw_df = pd.read_csv(f, skiprows=[1], engine="python", on_bad_lines="skip", encoding="utf-8-sig")
 
         for _, row in raw_df.iterrows():
@@ -602,7 +646,7 @@ def fetch_moi_opendata():
     for label, u in urls:
         success = False
         last_err = ""
-        for _attempt in range(3):  # 每季最多自動重試 3 次，防止漏抓 115S1
+        for _attempt in range(3):
             try:
                 resp = requests.get(u, headers=headers, timeout=45)
                 if resp.status_code == 200 and len(resp.content) > 1000:
@@ -631,7 +675,10 @@ def fetch_moi_opendata():
     if not dfs:
         return pd.DataFrame()
     combined = pd.concat(dfs, ignore_index=True)
-    combined = combined.drop_duplicates(subset=["建案名稱", "門牌", "戶號", "樓層", "交易年月", "總價(萬)"])
+    # 補上「原始棟及號」與「建坪」，避免預售屋無門牌被誤刪
+    combined = combined.drop_duplicates(
+        subset=["建案名稱", "門牌", "原始棟及號", "戶號", "樓層", "交易年月", "總價(萬)", "建坪"]
+    )
     try:
         combined.to_pickle(CACHE_FILE)
     except Exception:
@@ -659,7 +706,7 @@ if "tpe_lic_df" not in st.session_state and os.path.exists(TPE_LIC_CACHE):
 
 lic_map = load_license_map()
 
-# --- 側邊欄 ---
+# --- 側邊欄（拆分同步按鈕＋清除座標快取）---
 with st.sidebar:
     st.markdown("### 資料管理")
     current_roc = datetime.now().year - 1911
@@ -673,8 +720,8 @@ with st.sidebar:
         tmtime = datetime.fromtimestamp(os.path.getmtime(TPE_LIC_CACHE)).strftime("%Y-%m-%d %H:%M")
         st.caption(f"🏛️ 台北使照快取：{tmtime}")
 
-    if st.button(f"🔄 同步雙北實登＋建照使照 (114–{current_roc}年)", use_container_width=True):
-        with st.spinner("下載雙北實登（含自動重試）與建照使照資料中..."):
+    if st.button(f"🔄 同步雙北實登 (114–{current_roc}年)", use_container_width=True):
+        with st.spinner("下載雙北實登資料中（含自動重試與 115S1 容錯解析）..."):
             try:
                 live = fetch_moi_opendata()
                 if not live.empty:
@@ -682,16 +729,25 @@ with st.sidebar:
                     st.success(f"實登更新：共 {len(live)} 筆")
                 else:
                     st.warning("內政部伺服器未回傳有效資料。")
-                ntpc_df = fetch_ntpc_licenses()
-                if not ntpc_df.empty:
-                    st.session_state["ntpc_lic_df"] = ntpc_df
-                    st.success(f"新北建照更新：共 {len(ntpc_df)} 筆")
-                tpe_df = fetch_tpe_licenses()
-                if not tpe_df.empty:
-                    st.session_state["tpe_lic_df"] = tpe_df
-                    st.success(f"台北使照更新：共 {len(tpe_df)} 筆")
             except Exception as e:
                 st.error(f"連線逾時：{e}")
+
+    if st.button("🏛️ 同步雙北建照使照", use_container_width=True):
+        with st.spinner("下載雙北建照與使照開放資料..."):
+            ntpc_df = fetch_ntpc_licenses()
+            if not ntpc_df.empty:
+                st.session_state["ntpc_lic_df"] = ntpc_df
+                st.success(f"新北建照更新：共 {len(ntpc_df)} 筆")
+            tpe_df = fetch_tpe_licenses()
+            if not tpe_df.empty:
+                st.session_state["tpe_lic_df"] = tpe_df
+                st.success(f"台北使照更新：共 {len(tpe_df)} 筆")
+
+    if st.button("🧹 清除舊地圖座標快取", use_container_width=True):
+        if os.path.exists(GEO_CACHE_FILE):
+            os.remove(GEO_CACHE_FILE)
+        st.success("已清除！下次載入將以新版定位重抓。")
+
     st.divider()
     exclude_bad = st.checkbox("排除一樓店面與解約戶", value=True)
     exclude_special = st.checkbox("排除特殊戶（露/特/裝）", value=False)
@@ -701,7 +757,7 @@ ntpc_lic_df = st.session_state.get("ntpc_lic_df", pd.DataFrame())
 tpe_lic_df = st.session_state.get("tpe_lic_df", pd.DataFrame())
 
 if df.empty:
-    st.info(f"請展開左側欄點擊「🔄 同步雙北實登＋建照使照 (114–{current_roc}年)」載入資料。")
+    st.info(f"請展開左側欄點擊「🔄 同步雙北實登 (114–{current_roc}年)」載入資料。")
     st.stop()
 
 for col in ["總價(萬)", "建坪", "扣車位單價", "車位價(萬)"]:
@@ -854,7 +910,7 @@ with tab1:
 
     if is_area_view:
         with st.container(border=True):
-            st.markdown("#### 雙北建案分佈地圖（依均價 PR 分色）")
+            st.markdown("#### 雙北建案分佈地圖（含均價標籤・依 PR 分色）")
             st.caption("底圖：內政部國土測繪中心通用電子地圖｜紅：PR75↑ 黃：PR50–74 藍：PR25–49 綠：PR0–24")
             geo_map = load_geo_cache()
             proj_stats = case_df.groupby("建案名稱").agg(
@@ -866,29 +922,45 @@ with tab1:
 
             if len(proj_stats) > 0:
                 q1, q2, q3 = proj_stats["平均單價"].quantile([0.25, 0.5, 0.75]).tolist()
+                valid_coords = []
+                markers_data = []
+                for _, r in proj_stats.head(60).iterrows():
+                    coord = geocode_address(r["門牌"], r["行政區"], geo_map, fallback_case_name=r["建案名稱"])
+                    if not coord:
+                        continue
+                    valid_coords.append(coord)
+                    markers_data.append((r, coord))
+
+                center = [
+                    sum(c[0] for c in valid_coords) / len(valid_coords),
+                    sum(c[1] for c in valid_coords) / len(valid_coords),
+                ] if valid_coords else [25.0330, 121.5654]
+
                 m = folium.Map(
-                    location=[25.0330, 121.5654],
-                    zoom_start=12,
+                    location=center,
+                    zoom_start=13 if selected_dists else 12,
                     tiles="https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}",
                     attr="內政部國土測繪中心",
                 )
-                for _, r in proj_stats.head(60).iterrows():
-                    coord = geocode_address(r["門牌"], r["行政區"], geo_map)
-                    if not coord:
-                        continue
+                for r, coord in markers_data:
                     color = get_price_color(r["平均單價"], q1, q2, q3)
-                    label = f"{r['建案名稱']}｜{r['平均單價']:.1f}萬/坪（{r['成交筆數']}戶）"
-                    folium.CircleMarker(
+                    tag_html = f"""
+                    <div style="
+                        display:inline-flex; align-items:center; gap:4px;
+                        background:#FFFFFF; border:1.5px solid {color}; border-radius:6px;
+                        padding:2px 6px; font-size:11px; font-weight:700; color:#1E293B;
+                        white-space:nowrap; box-shadow:0 1px 4px rgba(0,0,0,0.18);
+                    ">
+                        <span style="width:7px;height:7px;border-radius:50%;background:{color};display:inline-block;"></span>
+                        {r['建案名稱']}｜{r['平均單價']:.1f}萬
+                    </div>
+                    """
+                    folium.Marker(
                         location=coord,
-                        radius=8,
-                        color=color,
-                        fill=True,
-                        fill_color=color,
-                        fill_opacity=0.85,
-                        tooltip=label,
-                        popup=folium.Popup(label, max_width=240),
+                        tooltip=f"{r['建案名稱']}｜{r['平均單價']:.1f}萬/坪（{r['成交筆數']}戶）",
+                        icon=folium.DivIcon(html=tag_html),
                     ).add_to(m)
-                st_folium(m, width=None, height=420, returned_objects=[])
+                st_folium(m, width=None, height=440, returned_objects=[])
 
         st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
 
@@ -978,12 +1050,12 @@ with tab1:
                             st.success("已鎖定！下次開啟自動帶出。")
                             st.rerun()
                 elif match_status == "no_data":
-                    st.caption("※ 尚未下載建照／使照快取，請按左側「同步雙北實登＋建照使照」。")
+                    st.caption("※ 尚未下載建照／使照快取，請按左側「同步雙北建照使照」。")
                 elif match_status == "not_found":
                     st.caption("※ 公開執照快取暫無同路段吻合紀錄（預售案可能尚未核發使照）。")
 
                 geo_map = load_geo_cache()
-                coord = geocode_address(spec.get("基地位置", ""), district, geo_map)
+                coord = geocode_address(spec.get("基地位置", ""), district, geo_map, fallback_case_name=selected_case)
                 if coord:
                     mini_m = folium.Map(
                         location=coord,
@@ -1007,6 +1079,18 @@ with tab1:
 
                     st.markdown("**🗺️ 基地位置與地籍分界**")
                     st_folium(mini_m, width=None, height=280, returned_objects=[])
+
+                with st.expander("📍 手動修正此建案座標（貼上 Google Maps 經緯度）"):
+                    col_lat, col_lon = st.columns(2)
+                    def_lat = float(coord[0]) if coord else 25.0330
+                    def_lon = float(coord[1]) if coord else 121.5654
+                    in_lat = col_lat.number_input("緯度 (lat)", value=def_lat, format="%.6f", key=f"lat_{selected_case}")
+                    in_lon = col_lon.number_input("經度 (lon)", value=def_lon, format="%.6f", key=f"lon_{selected_case}")
+                    if st.button("💾 儲存精準座標", key=f"save_geo_{selected_case}", use_container_width=True):
+                        geo_map[f"MANUAL::{selected_case}"] = [float(in_lat), float(in_lon)]
+                        save_geo_cache(geo_map)
+                        st.success("已鎖定此建案座標！")
+                        st.rerun()
 
                 if is_tpe:
                     st.link_button("🏛️ 台北市建管處執照存根查詢", "https://dba.gov.taipei/", use_container_width=True)
