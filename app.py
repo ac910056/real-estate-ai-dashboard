@@ -7,6 +7,7 @@ import io
 import os
 import json
 import re
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime
@@ -234,7 +235,7 @@ def fetch_ntpc_licenses():
     for page in range(5):
         url = f"https://data.ntpc.gov.tw/api/datasets/c1487d7b-fff1-43d3-a2ce-4716eab4d286/json?page={page}&size=2000"
         try:
-            resp = requests.get(url, timeout=20)
+            resp = requests.get(url, timeout=25)
             if resp.status_code == 200:
                 chunk = resp.json()
                 if not chunk:
@@ -259,7 +260,7 @@ def fetch_tpe_licenses():
     url = "https://data.taipei/api/v1/dataset/3c1f6c4a-9f8e-4d2b-8a1e-1d2c3b4a5e6f?scope=resourceAquire"
     rows = []
     try:
-        resp = requests.get(url, timeout=20)
+        resp = requests.get(url, timeout=25)
         if resp.status_code == 200:
             content_type = resp.headers.get("Content-Type", "")
             if "json" in content_type:
@@ -597,18 +598,36 @@ def fetch_moi_opendata():
 
     dfs = []
     ok_list = []
+    fail_list = []
     for label, u in urls:
-        try:
-            resp = requests.get(u, headers=headers, timeout=45)
-            if resp.status_code == 200 and len(resp.content) > 1000:
-                part = parse_moi_zip(resp.content)
-                if not part.empty:
-                    dfs.append(part)
-                    ok_list.append(f"{label}({len(part)}筆)")
-        except Exception:
-            continue
+        success = False
+        last_err = ""
+        for _attempt in range(3):  # 每季最多自動重試 3 次，防止漏抓 115S1
+            try:
+                resp = requests.get(u, headers=headers, timeout=45)
+                if resp.status_code == 200 and len(resp.content) > 1000:
+                    part = parse_moi_zip(resp.content)
+                    if not part.empty:
+                        dfs.append(part)
+                        ok_list.append(f"{label}({len(part)}筆)")
+                        success = True
+                        break
+                    else:
+                        last_err = "檔案無資料"
+                else:
+                    last_err = f"HTTP {resp.status_code}"
+            except Exception as e:
+                last_err = str(e)[:30]
+            time.sleep(1.2)
+
+        if not success:
+            fail_list.append(f"{label}({last_err})")
+        time.sleep(0.5)
+
     if ok_list:
         st.info("成功下載期別：" + "、".join(ok_list))
+    if fail_list:
+        st.warning("未成功下載期別：" + "、".join(fail_list))
     if not dfs:
         return pd.DataFrame()
     combined = pd.concat(dfs, ignore_index=True)
@@ -655,7 +674,7 @@ with st.sidebar:
         st.caption(f"🏛️ 台北使照快取：{tmtime}")
 
     if st.button(f"🔄 同步雙北實登＋建照使照 (114–{current_roc}年)", use_container_width=True):
-        with st.spinner("下載雙北實登與建照使照資料中（逾時已放寬至 45 秒）..."):
+        with st.spinner("下載雙北實登（含自動重試）與建照使照資料中..."):
             try:
                 live = fetch_moi_opendata()
                 if not live.empty:
@@ -921,7 +940,6 @@ with tab1:
                     )
                     st.markdown(f'<table class="spec-table">{rows_html}</table>', unsafe_allow_html=True)
 
-                # --- 雙北建照／使照統一三層自動比對 ---
                 is_tpe = ("台北" in district or "臺北" in district)
                 active_lic_df = tpe_lic_df if is_tpe else ntpc_lic_df
                 matched_lic, cand_df, match_status = match_license(
@@ -964,7 +982,6 @@ with tab1:
                 elif match_status == "not_found":
                     st.caption("※ 公開執照快取暫無同路段吻合紀錄（預售案可能尚未核發使照）。")
 
-                # --- 個案基地與地籍分界小地圖 ---
                 geo_map = load_geo_cache()
                 coord = geocode_address(spec.get("基地位置", ""), district, geo_map)
                 if coord:
@@ -991,7 +1008,6 @@ with tab1:
                     st.markdown("**🗺️ 基地位置與地籍分界**")
                     st_folium(mini_m, width=None, height=280, returned_objects=[])
 
-                # --- 官方建物套繪圖台 / 執照查詢直連按鈕 ---
                 if is_tpe:
                     st.link_button("🏛️ 台北市建管處執照存根查詢", "https://dba.gov.taipei/", use_container_width=True)
                 else:
