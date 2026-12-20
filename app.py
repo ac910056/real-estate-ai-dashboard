@@ -21,7 +21,8 @@ st.markdown("""
 <style>
     /* 全局暖白背景與字體 */
     .stApp { background-color: #F7F6F2; color: #1E293B; }
-    .block-container { padding-top: 1.4rem; padding-bottom: 2.5rem; max-width: 1360px; }
+    header[data-testid="stHeader"] { background: transparent; }
+    .block-container { padding-top: 4.5rem; padding-bottom: 2.5rem; max-width: 1360px; }
 
     /* 頂部品牌列 */
     .brand-title { font-size: 1.35rem; font-weight: 800; color: #1E293B; letter-spacing: 0.02em; margin: 0; }
