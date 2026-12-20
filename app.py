@@ -16,6 +16,7 @@ import streamlit as st
 from google import genai
 from google.genai import types
 from openpyxl import Workbook
+from openpyxl.formatting.rule import DataBarRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from streamlit_folium import st_folium
@@ -32,6 +33,7 @@ GEO_CACHE_FILE = "geo_cache.json"
 SPEC_OVERRIDE_FILE = "case_spec_overrides.json"
 RESALE_CACHE_FILE = "resale_count_cache.json"
 ALIAS_MAP_FILE = "case_alias_map.json"
+SNAPSHOT_FILE = "sync_snapshot.json"
 
 MOI_176351_ZIP_URL = "https://plvr.land.moi.gov.tw/opendata/lvr_buildcasecsv.zip"
 
@@ -458,6 +460,139 @@ def parse_floor_num(f_str):
     return 0
 
 
+def build_unit_type_summary(case_df):
+    """建立戶型佔比總覽表（依房數分群）"""
+    if case_df.empty or "格局" not in case_df.columns:
+        return pd.DataFrame()
+    tmp = case_df.copy()
+    tmp["房型"] = tmp["格局"].astype(str).str.extract(r"(\d+房)")[0].fillna("其他/未標示")
+    tmp["純建坪"] = tmp["建坪"] - tmp.get("車位坪", 0)
+    total_cnt = len(tmp)
+    grp = (
+        tmp.groupby("房型", as_index=False)
+        .agg(
+            成交戶數=("門牌", "count"),
+            平均純建坪=("純建坪", "mean"),
+            平均單價=("扣車位單價", "mean"),
+            平均總價=("總價(萬)", "mean"),
+        )
+        .sort_values("成交戶數", ascending=False)
+    )
+    grp["佔比(%)"] = (grp["成交戶數"] / total_cnt * 100).round(1)
+    grp["平均純建坪"] = grp["平均純建坪"].round(1)
+    grp["平均單價"] = grp["平均單價"].round(2)
+    grp["平均總價"] = grp["平均總價"].round(0)
+    return grp[["房型", "成交戶數", "佔比(%)", "平均純建坪", "平均單價", "平均總價"]]
+
+
+def calc_floor_premium(case_df):
+    """計算每層樓平均加價（線性斜率）與高低樓層價差"""
+    if case_df.empty:
+        return None
+    tmp = case_df.copy()
+    tmp["樓層數"] = tmp["樓層"].apply(parse_floor_num)
+    tmp = tmp[(tmp["樓層數"] > 0) & (tmp["扣車位單價"] > 0)]
+    if len(tmp) < 4 or tmp["樓層數"].nunique() < 2:
+        return None
+    xs = tmp["樓層數"].astype(float).tolist()
+    ys = tmp["扣車位單價"].astype(float).tolist()
+    x_mean = sum(xs) / len(xs)
+    y_mean = sum(ys) / len(ys)
+    denom = sum((x - x_mean) ** 2 for x in xs)
+    slope = sum((x - x_mean) * (y - y_mean) for x, y in zip(xs, ys)) / denom if denom > 0 else 0.0
+    q25, q75 = tmp["樓層數"].quantile([0.25, 0.75]).tolist()
+    low_avg = tmp[tmp["樓層數"] <= q25]["扣車位單價"].mean()
+    high_avg = tmp[tmp["樓層數"] >= q75]["扣車位單價"].mean()
+    spread_pct = ((high_avg / low_avg - 1) * 100) if (pd.notna(low_avg) and low_avg > 0) else 0.0
+    return {
+        "slope": round(slope, 2),
+        "low_avg": round(low_avg, 2) if pd.notna(low_avg) else 0.0,
+        "high_avg": round(high_avg, 2) if pd.notna(high_avg) else 0.0,
+        "spread_pct": round(spread_pct, 1),
+    }
+
+
+def calc_absorption_and_supply(case_df, backup_spec, rc, avg_monthly_sales):
+    """計算實登去化率、剩餘戶數與中古轉售去化月數"""
+    out = {}
+    if backup_spec and backup_spec.get("棟戶規劃"):
+        m = re.search(r"(\d+)", str(backup_spec["棟戶規劃"]))
+        if m:
+            total_u = int(m.group(1))
+            if total_u > 0:
+                disclosed = len(case_df)
+                rate = min(round(disclosed / total_u * 100, 1), 100.0)
+                rem = max(total_u - disclosed, 0)
+                out["total_units"] = total_u
+                out["absorption_rate"] = rate
+                out["remaining_units"] = rem
+    if rc:
+        nums = []
+        for k in ("591待售", "信義待售", "永慶待售"):
+            m = re.search(r"(\d+)", str(rc.get(k, "")))
+            if m:
+                nums.append(int(m.group(1)))
+        if nums and avg_monthly_sales > 0:
+            est_supply = max(nums)
+            out["mos"] = round(est_supply / avg_monthly_sales, 1)
+            out["est_supply"] = est_supply
+    return out
+
+
+def build_presentation_copy(
+    display_title, deal_mode, district, n_filtered, avg_unit, min_unit, max_unit,
+    avg_total, park_avg, avg_monthly_sales, first_ym, latest_ym, abs_info, fp_info
+):
+    lines = [
+        f"【{display_title}｜{deal_mode}實價登錄摘要】",
+        f"・區域與期間：{district}｜{first_ym} ～ {latest_ym}",
+        f"・交易表現：累計揭露 {n_filtered} 筆，平均月去化 {avg_monthly_sales:.1f} 戶/月",
+        f"・成交價格：扣車位均價 {avg_unit:.1f} 萬/坪（區間 {min_unit:.1f}–{max_unit:.1f} 萬/坪），平均總價 {avg_total:,.0f} 萬",
+    ]
+    if park_avg > 0:
+        lines.append(f"・車位行情：平均車位價 {park_avg:.0f} 萬")
+    if abs_info.get("total_units"):
+        lines.append(
+            f"・去化進度：備查 {abs_info['total_units']} 戶，實登去化率約 {abs_info['absorption_rate']}%（推估剩餘 {abs_info['remaining_units']} 戶，含實登遞延）"
+        )
+    if fp_info:
+        lines.append(
+            f"・樓層價差：平均每升 1 層約 {fp_info['slope']:+.2f} 萬/坪（高樓均 {fp_info['high_avg']} 萬 vs 低樓均 {fp_info['low_avg']} 萬，價差 {fp_info['spread_pct']:+.1f}%）"
+        )
+    if abs_info.get("mos"):
+        lines.append(
+            f"・轉售賣壓：三大平台單一平台最高待售約 {abs_info['est_supply']} 戶，推估待售去化月數約 {abs_info['mos']} 個月"
+        )
+    return "\n".join(lines)
+
+
+def save_and_diff_snapshot(combined_df):
+    prev = load_json_cache(SNAPSHOT_FILE)
+    cur_cases = sorted(combined_df["建案名稱"].dropna().unique().tolist())
+    cur = {
+        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "total_rows": int(len(combined_df)),
+        "presale_rows": int((combined_df["交易類型"] == "預售").sum()),
+        "resale_rows": int((combined_df["交易類型"] == "成屋").sum()),
+        "case_count": len(cur_cases),
+        "cases": cur_cases,
+    }
+    diff_msg = ""
+    if prev and "total_rows" in prev:
+        d_rows = cur["total_rows"] - int(prev.get("total_rows", 0))
+        d_pre = cur["presale_rows"] - int(prev.get("presale_rows", 0))
+        d_res = cur["resale_rows"] - int(prev.get("resale_rows", 0))
+        new_cases = sorted(list(set(cur_cases) - set(prev.get("cases", []))))
+        diff_msg = (
+            f"較前次同步（{prev.get('updated_at', '-')}）：總筆數 {d_rows:+d}（預售 {d_pre:+d} / 成屋 {d_res:+d}），"
+            f"新增建案 {len(new_cases)} 個"
+        )
+        if new_cases:
+            diff_msg += f"（例：{'、'.join(new_cases[:5])}）"
+    save_json_cache(SNAPSHOT_FILE, cur)
+    return diff_msg
+
+
 def auto_fill_spec_with_search(case_name, dist):
     if not client:
         return None, "請先在 Streamlit Secrets 設定 GEMINI_API_KEY。"
@@ -865,7 +1000,6 @@ def build_spec_from_moi(case_df, district, first_ym, latest_ym):
 
 
 def run_data_audit(case_df, backup_spec, matched_lic, max_tf):
-    """三向交叉比對與離群值稽核（實登 × 176351 備查 × 建照/使照）"""
     issues = []
     audit_df = case_df.copy()
     if audit_df.empty:
@@ -911,7 +1045,8 @@ def run_data_audit(case_df, backup_spec, matched_lic, max_tf):
 
 
 def build_styled_excel(
-    case_name, pivot_src, units, bldg_groups, bldg_color_map, max_f, case_df, audit_issues=None
+    case_name, pivot_src, units, bldg_groups, bldg_color_map, max_f, case_df,
+    audit_issues=None, unit_summary_df=None
 ):
     wb = Workbook()
     ws = wb.active
@@ -1009,6 +1144,28 @@ def build_styled_excel(
     for idx in range(len(units)):
         ws.column_dimensions[get_column_letter(idx + 2)].width = 12.5
     ws.freeze_panes = "B5"
+
+    # 戶型佔比總覽分頁（含實心藍色資料橫條）
+    if unit_summary_df is not None and not unit_summary_df.empty:
+        ws_u = wb.create_sheet("戶型佔比總覽")
+        u_cols = list(unit_summary_df.columns)
+        for c_idx, c_name in enumerate(u_cols, start=1):
+            hc = ws_u.cell(row=1, column=c_idx, value=c_name)
+            hc.font = Font(name="Microsoft JhengHei", size=10, bold=True, color="FFFFFF")
+            hc.fill = PatternFill("solid", fgColor="1E3A5F")
+            hc.alignment = center_align
+        for r_idx, row_vals in enumerate(unit_summary_df.itertuples(index=False), start=2):
+            for c_idx, v in enumerate(row_vals, start=1):
+                c = ws_u.cell(row=r_idx, column=c_idx, value=v)
+                c.font = Font(name="Microsoft JhengHei", size=10)
+                c.alignment = center_align
+        last_u_row = len(unit_summary_df) + 1
+        ws_u.conditional_formatting.add(
+            f"C2:C{last_u_row}",
+            DataBarRule(start_type="num", start_value=0, end_type="num", end_value=100, color="3B82F6", showValue=True),
+        )
+        for c_idx in range(1, len(u_cols) + 1):
+            ws_u.column_dimensions[get_column_letter(c_idx)].width = 15
 
     ws2 = wb.create_sheet("交易明細")
     cols = list(case_df.columns)
@@ -1201,6 +1358,9 @@ def fetch_moi_opendata():
     st.caption(
         f"對帳摘要：略過 {total_skipped} 列｜成屋歸戶 {resale_matched} 筆｜去重 {before_cnt} → {after_cnt} 筆"
     )
+    diff_msg = save_and_diff_snapshot(combined)
+    if diff_msg:
+        st.success(f"📈 同步變更追蹤：{diff_msg}")
     try:
         combined.to_pickle(CACHE_FILE)
     except Exception:
@@ -1425,10 +1585,14 @@ district = (
     else (case_all["行政區"].iloc[0] if "行政區" in case_all.columns and len(case_all) > 0 else "")
 )
 
+unit_summary_df = build_unit_type_summary(case_df)
+fp_info = calc_floor_premium(case_df)
+
 tab1, tab2, tab3, tab4 = st.tabs(["戰情總覽", "交易明細", "地產新聞", "AI 報告輔助"])
 
 audit_df = case_df.copy()
 audit_issues = []
+abs_info = {}
 
 with tab1:
     row1_left, row1_right = st.columns([1.15, 0.85] if T["editorial"] else [1.05, 1.05], gap="medium")
@@ -1631,6 +1795,16 @@ with tab1:
                 else:
                     st.caption("✅ 三向對帳通過：目前無車位異常、無極端離群值、樓層與戶數無衝突。")
 
+                resale_cache = load_json_cache(RESALE_CACHE_FILE)
+                rc = resale_cache.get(norm_selected_case, {})
+                abs_info = calc_absorption_and_supply(case_df, backup_spec, rc, avg_monthly_sales)
+
+                if abs_info.get("total_units"):
+                    st.info(
+                        f"📊 **去化率推估**：實登 {n_filtered} / 備查 {abs_info['total_units']} 戶"
+                        f"（去化率 **{abs_info['absorption_rate']}%**｜推估剩餘 **{abs_info['remaining_units']} 戶**）"
+                    )
+
                 spec_overrides = load_json_cache(SPEC_OVERRIDE_FILE)
                 ov = spec_overrides.get(norm_selected_case) or spec_overrides.get(selected_case, {})
                 area_by_room = []
@@ -1736,8 +1910,6 @@ with tab1:
                     st.caption("✅ 已套用 176351 預售屋備查資料補齊。")
 
                 # --- 中古屋待售量（591 / 信義房屋 / 永慶房屋）---
-                resale_cache = load_json_cache(RESALE_CACHE_FILE)
-                rc = resale_cache.get(norm_selected_case, {})
                 st.markdown('<div class="spec-section-title">➢ 中古屋待售量（三大平台）</div>', unsafe_allow_html=True)
                 st.markdown(
                     f"""
@@ -1758,6 +1930,10 @@ with tab1:
                     """,
                     unsafe_allow_html=True,
                 )
+                if abs_info.get("mos"):
+                    st.caption(
+                        f"⏱️ **中古轉售賣壓推估**：待售去化月數約 **{abs_info['mos']} 個月**（以單一平台最高 {abs_info['est_supply']} 戶推算）"
+                    )
                 if rc.get("查詢時間"):
                     st.caption(f"更新時間：{rc['查詢時間']}｜{rc.get('備註', '')}")
                 if st.button("🔎 自動搜尋 591 / 信義 / 永慶 待售量", key=f"resale_{norm_selected_case}", use_container_width=True):
@@ -1960,6 +2136,7 @@ with tab1:
                                 max_f,
                                 audit_df,
                                 audit_issues=audit_issues,
+                                unit_summary_df=unit_summary_df,
                             ),
                             file_name=f"{selected_case}_{deal_mode}_銷控表.xlsx",
                             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1992,6 +2169,18 @@ with tab1:
                         html.append("</tr>")
                     html.append("</tbody></table></div>")
                     st.markdown("".join(html), unsafe_allow_html=True)
+
+                if fp_info:
+                    st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
+                    st.markdown(
+                        f"**樓層價差分析**：平均每升 1 層 `{fp_info['slope']:+.2f} 萬/坪`｜"
+                        f"高樓層均 `{fp_info['high_avg']} 萬` vs 低樓層均 `{fp_info['low_avg']} 萬`（價差 `{fp_info['spread_pct']:+.1f}%`）"
+                    )
+
+                if not unit_summary_df.empty:
+                    st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
+                    st.markdown("**戶型佔比總覽**")
+                    st.dataframe(unit_summary_df, use_container_width=True, hide_index=True)
 
 with tab2:
     st.dataframe(audit_df, use_container_width=True, hide_index=True)
@@ -2044,7 +2233,14 @@ with tab3:
         )
 
 with tab4:
-    if st.button("✨ 生成 150 字內簡報摘要", use_container_width=True):
+    st.markdown("##### 📋 一鍵複製簡報分段文案")
+    copy_text = build_presentation_copy(
+        display_title, deal_mode, district, n_filtered, avg_unit, min_unit, max_unit,
+        avg_total, park_avg, avg_monthly_sales, first_ym, latest_ym, abs_info, fp_info
+    )
+    st.code(copy_text, language="text")
+
+    if st.button("✨ 生成 150 字內 AI 簡報摘要", use_container_width=True):
         if not client:
             st.warning("請先設定 GEMINI_API_KEY。")
         else:
@@ -2052,8 +2248,7 @@ with tab4:
                 res = client.models.generate_content(
                     model="gemini-3.5-flash-lite",
                     contents=(
-                        f"請用150字內總結 {display_title}（{deal_mode}）：{n_filtered}筆、"
-                        f"均價{avg_unit:.1f}萬/坪、月均去化{avg_monthly_sales:.1f}戶/月。"
+                        f"請用150字內、精煉沉穩的語氣總結以下數據：\n{copy_text}"
                     ),
                 )
                 st.success(res.text)
