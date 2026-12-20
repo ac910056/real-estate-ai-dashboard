@@ -27,10 +27,11 @@ NTPC_LIC_CACHE = "ntpc_licenses_cache.pkl"
 TPE_LIC_CACHE = "tpe_licenses_cache.pkl"
 LIC_MAP_FILE = "license_map.json"
 GEO_CACHE_FILE = "geo_cache.json"
+SPEC_OVERRIDE_FILE = "case_spec_overrides.json"
 
 NTPC_GEOVIEWER_URL = "https://building-apply.publicwork.ntpc.gov.tw/geoViewer/geoViewAction.do?infopage=1&pas=I30"
 
-# --- 自訂 CSS：建築簡報風 / 暖白 Bento-Grid / 修正頂部被遮擋 ---
+# --- 自訂 CSS：建築簡報風 / 暖白 Bento-Grid / 漢寶學府6 同款基本資料跳色 ---
 st.markdown("""
 <style>
     .stApp { background-color: #F7F6F2; color: #1E293B; }
@@ -67,10 +68,15 @@ st.markdown("""
     .mini-val { font-size: 1.02rem; font-weight: 800; color: #1E293B; }
     .mini-unit { font-size: 0.74rem; font-weight: 500; color: #64748B; margin-left: 2px; }
 
-    table.spec-table { width: 100%; border-collapse: collapse; margin-top: 6px; margin-bottom: 10px; font-size: 0.85rem; }
-    table.spec-table td { padding: 6px 6px; border-bottom: 1px solid #EFECE6; vertical-align: top; }
-    table.spec-table td.spec-key { width: 108px; font-weight: 700; color: #64748B; white-space: nowrap; }
-    table.spec-table td.spec-val { color: #1E293B; font-weight: 600; }
+    /* 基本資料（漢寶學府6 同款排版） */
+    .spec-section-title {
+        font-size: 1.02rem; font-weight: 800; color: #1E3A5F;
+        margin: 8px 0 6px 0; display: flex; align-items: center; gap: 6px;
+    }
+    .spec-list { font-size: 0.88rem; line-height: 1.78; margin: 0 0 12px 0; }
+    .spec-row { margin: 2px 0; color: #334155; font-weight: 500; }
+    .spec-row.highlight { color: #B45309; font-weight: 700; }
+    .spec-feat-ul { margin: 4px 0 10px 18px; padding: 0; font-size: 0.86rem; line-height: 1.65; color: #334155; }
 
     .stTabs [data-baseweb="tab-list"] { gap: 22px; border-bottom: 1px solid #E2DFD5; margin-bottom: 12px; }
     .stTabs [data-baseweb="tab"] { font-size: 0.95rem; font-weight: 600; color: #64748B; padding-bottom: 8px; }
@@ -166,6 +172,61 @@ def parse_floor_num(f_str):
 
 BLDG_PALETTE = ["#F3F1EC", "#EFE7DA", "#E9EDF0", "#F2E8E5", "#E8ECE6", "#ECE8F0"]
 
+# --- 讀寫基本資料覆寫與自動搜尋快取 ---
+def load_spec_overrides():
+    if os.path.exists(SPEC_OVERRIDE_FILE):
+        try:
+            with open(SPEC_OVERRIDE_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+def save_spec_overrides(data):
+    try:
+        with open(SPEC_OVERRIDE_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+def auto_fill_spec_with_search(case_name, dist):
+    """透過 Gemini Google Search 搜尋建案公開規格，回傳 JSON 格式"""
+    if not client:
+        return None, "請先在 Streamlit Secrets 設定 GEMINI_API_KEY。"
+    prompt = f"""
+    請透過 Google 搜尋查詢台灣建案「{case_name}」（位於 {dist}）的公開規格表（參考 591、樂居、好房網或建商官網）。
+    請只回傳合法 JSON 物件（不要有 ```json 標記或多餘文字），欄位如下；若真的完全查無資料請填空字串 ""：
+    {{
+        "投資興建": "",
+        "基地位置": "",
+        "使用分區": "",
+        "基地面積": "",
+        "建築設計": "",
+        "營造公司": "",
+        "房屋結構": "",
+        "樓層規劃": "",
+        "棟戶規劃": "",
+        "坪數規劃": "",
+        "公設比": "",
+        "完工日期": "",
+        "推案時間": "",
+        "個案特色": "請列出 2 點生活圈、交通或產品特色，中間用換行符號分隔"
+    }}
+    """
+    try:
+        res = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                tools=[types.Tool(google_search=types.GoogleSearch())]
+            ),
+        )
+        raw = res.text.strip()
+        raw = re.sub(r"^```json\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
+        return json.loads(raw), None
+    except Exception as e:
+        return None, str(e)
+
 # --- 修正版經緯度快取（完整門牌優先＋雙北邊界檢查＋手動微調支援）---
 def load_geo_cache():
     if os.path.exists(GEO_CACHE_FILE):
@@ -196,7 +257,6 @@ def _in_taipei_bounds(lat, lon):
     return (24.65 <= lat <= 25.32) and (121.25 <= lon <= 122.05)
 
 def geocode_address(addr, dist, geo_map, fallback_case_name=""):
-    # 若手動鎖定過該建案名稱，優先回傳
     manual_key = f"MANUAL::{fallback_case_name}".strip()
     if fallback_case_name and manual_key in geo_map:
         lat, lon = geo_map[manual_key]
@@ -220,7 +280,7 @@ def geocode_address(addr, dist, geo_map, fallback_case_name=""):
     if m_road:
         queries.append(f"{dist} {m_road.group(1)}")
 
-    url = "https://nominatim.openstreetmap.org/search"
+    url = "[https://nominatim.openstreetmap.org/search](https://nominatim.openstreetmap.org/search)"
     headers = {"User-Agent": "jialin-real-estate-dashboard/2.0"}
 
     for q in queries:
@@ -277,7 +337,7 @@ def save_license_map(lic_map):
 def fetch_ntpc_licenses():
     all_rows = []
     for page in range(5):
-        url = f"https://data.ntpc.gov.tw/api/datasets/c1487d7b-fff1-43d3-a2ce-4716eab4d286/json?page={page}&size=2000"
+        url = f"[https://data.ntpc.gov.tw/api/datasets/c1487d7b-fff1-43d3-a2ce-4716eab4d286/json?page=](https://data.ntpc.gov.tw/api/datasets/c1487d7b-fff1-43d3-a2ce-4716eab4d286/json?page=){page}&size=2000"
         try:
             resp = requests.get(url, timeout=25)
             if resp.status_code == 200:
@@ -300,7 +360,7 @@ def fetch_ntpc_licenses():
     return df_lic
 
 def fetch_tpe_licenses():
-    url = "https://data.taipei/api/v1/dataset/3c1f6c4a-9f8e-4d2b-8a1e-1d2c3b4a5e6f?scope=resourceAquire"
+    url = "[https://data.taipei/api/v1/dataset/3c1f6c4a-9f8e-4d2b-8a1e-1d2c3b4a5e6f?scope=resourceAquire](https://data.taipei/api/v1/dataset/3c1f6c4a-9f8e-4d2b-8a1e-1d2c3b4a5e6f?scope=resourceAquire)"
     rows = []
     try:
         resp = requests.get(url, timeout=25)
@@ -393,7 +453,7 @@ def match_license(case_name, district, addr, target_floor, lic_df, lic_map):
 @st.cache_data(ttl=600)
 def fetch_real_estate_news(query, max_items=15):
     encoded_q = urllib.parse.quote(query)
-    url = f"https://news.google.com/rss/search?q={encoded_q}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+    url = f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){encoded_q}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
     try:
         resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
         resp.raise_for_status()
@@ -425,7 +485,7 @@ def build_spec_from_moi(case_df, district, first_ym, latest_ym, avg_unit, min_un
         pr = pd.to_numeric(case_df["公設比(%)"], errors="coerce")
         pr = pr[(pr > 15) & (pr < 55)]
         if len(pr) > 0:
-            public_ratio_str = f"約 {pr.median():.1f}%（區間 {pr.min():.1f}%–{pr.max():.1f}%）"
+            public_ratio_str = f"{pr.median():.1f}%"
 
     max_total_floor = 0
     if "總樓層" in case_df.columns:
@@ -433,27 +493,19 @@ def build_spec_from_moi(case_df, district, first_ym, latest_ym, avg_unit, min_un
         max_total_floor = int(tf_vals.max()) if len(tf_vals) > 0 else 0
     if max_total_floor == 0:
         max_total_floor = int(case_df["樓層"].apply(parse_floor_num).max())
-    floor_plan = f"地上 {max_total_floor} 層（依實登揭露）" if max_total_floor > 0 else "-"
-
-    layout_counts = case_df["格局"].dropna().astype(str).value_counts().head(4)
-    layout_str = " / ".join([f"{k}({v}戶)" for k, v in layout_counts.items() if k and k != "0房0廳"]) or "-"
+    floor_plan = f"{max_total_floor}F" if max_total_floor > 0 else "-"
 
     bldg_list = sorted(list({get_building_group(u) for u in case_df["戶號"].dropna().astype(str) if u}))
     bldg_str = f"{'、'.join(bldg_list)}（已揭露 {len(case_df)} 戶）" if bldg_list else f"已揭露 {len(case_df)} 戶"
 
-    park_text = f"，車位均 {park_avg_val:.0f} 萬" if park_avg_val > 0 else ""
-    price_str = f"均 {avg_unit:.1f} 萬/坪（{min_unit:.1f}–{max_unit:.1f}）{park_text}"
-
     return {
         "基地位置": base_loc,
         "行政區": district,
-        "推案時間": f"{first_ym} ～ {latest_ym}（依實登）",
+        "推案時間": f"{first_ym} ～ {latest_ym}",
         "樓層規劃": floor_plan,
         "棟戶規劃": bldg_str,
         "坪數規劃": area_plan,
         "實測公設比": public_ratio_str,
-        "主力格局": layout_str,
-        "成交價格": price_str,
     }, max_total_floor
 
 def build_styled_excel(case_name, pivot_src, units, bldg_groups, bldg_color_map, max_f, case_df):
@@ -571,7 +623,6 @@ def parse_moi_zip(content_bytes):
         if target_file not in z.namelist():
             continue
         with z.open(target_file) as f:
-            # 修正 115S1 Error tokenizing data. C error
             raw_df = pd.read_csv(f, skiprows=[1], engine="python", on_bad_lines="skip", encoding="utf-8-sig")
 
         for _, row in raw_df.iterrows():
@@ -635,10 +686,10 @@ def parse_moi_zip(content_bytes):
 def fetch_moi_opendata():
     headers = {"User-Agent": "Mozilla/5.0"}
     current_roc_year = datetime.now().year - 1911
-    urls = [("當期", "https://plvr.land.moi.gov.tw/Download?type=zip&fileName=lvr_landcsv.zip")]
+    urls = [("當期", "[https://plvr.land.moi.gov.tw/Download?type=zip&fileName=lvr_landcsv.zip](https://plvr.land.moi.gov.tw/Download?type=zip&fileName=lvr_landcsv.zip)")]
     for y in range(114, current_roc_year + 1):
         for s in range(1, 5):
-            urls.append((f"{y}S{s}", f"https://plvr.land.moi.gov.tw/DownloadSeason?season={y}S{s}&type=zip&fileName=lvr_landcsv.zip"))
+            urls.append((f"{y}S{s}", f"[https://plvr.land.moi.gov.tw/DownloadSeason?season=](https://plvr.land.moi.gov.tw/DownloadSeason?season=){y}S{s}&type=zip&fileName=lvr_landcsv.zip"))
 
     dfs = []
     ok_list = []
@@ -675,7 +726,6 @@ def fetch_moi_opendata():
     if not dfs:
         return pd.DataFrame()
     combined = pd.concat(dfs, ignore_index=True)
-    # 補上「原始棟及號」與「建坪」，避免預售屋無門牌被誤刪
     combined = combined.drop_duplicates(
         subset=["建案名稱", "門牌", "原始棟及號", "戶號", "樓層", "交易年月", "總價(萬)", "建坪"]
     )
@@ -706,7 +756,7 @@ if "tpe_lic_df" not in st.session_state and os.path.exists(TPE_LIC_CACHE):
 
 lic_map = load_license_map()
 
-# --- 側邊欄（拆分同步按鈕＋清除座標快取）---
+# --- 側邊欄 ---
 with st.sidebar:
     st.markdown("### 資料管理")
     current_roc = datetime.now().year - 1911
@@ -939,7 +989,7 @@ with tab1:
                 m = folium.Map(
                     location=center,
                     zoom_start=13 if selected_dists else 12,
-                    tiles="https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}",
+                    tiles="[https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/](https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/){z}/{y}/{x}",
                     attr="內政部國土測繪中心",
                 )
                 for r, coord in markers_data:
@@ -999,46 +1049,125 @@ with tab1:
                 )
                 st.plotly_chart(fig_pk, use_container_width=True)
     else:
-        row2_left, row2_right = st.columns([0.9, 1.3], gap="medium")
+        row2_left, row2_right = st.columns([0.92, 1.28], gap="medium")
 
         with row2_left:
             with st.container(border=True):
-                st.markdown("**建案基本資料（實登＋建照自動比對・免費）**")
                 spec, max_tf = build_spec_from_moi(case_df, district, first_ym, latest_ym, avg_unit, min_unit, max_unit, park_avg)
-                if spec:
-                    rows_html = "".join(
-                        f'<tr><td class="spec-key">{k}</td><td class="spec-val">{v}</td></tr>'
-                        for k, v in spec.items()
-                    )
-                    st.markdown(f'<table class="spec-table">{rows_html}</table>', unsafe_allow_html=True)
 
+                # 先跑雙北建照／使照三層比對，讓起造人、使用分區、樓層直接帶入基本資料
                 is_tpe = ("台北" in district or "臺北" in district)
                 active_lic_df = tpe_lic_df if is_tpe else ntpc_lic_df
                 matched_lic, cand_df, match_status = match_license(
                     selected_case, district, spec.get("基地位置", ""), max_tf, active_lic_df, lic_map
                 )
-                if matched_lic:
-                    st.markdown("**🏛️ 建照／使照存查資料**")
-                    lic_rows = {
-                        "執照號碼": matched_lic.get("license_number", "-"),
-                        "起造人": matched_lic.get("proprietor", "-"),
-                        "使用分區": matched_lic.get("land_use_zoning", "-"),
-                        "建築地點": matched_lic.get("building_site", "-"),
-                        "發照日期": matched_lic.get("date_licensing", "-"),
-                        "地上層數": f"{matched_lic.get('number_of_stories', '-')} 層",
-                    }
-                    lic_html = "".join(
-                        f'<tr><td class="spec-key">{k}</td><td class="spec-val">{v}</td></tr>'
-                        for k, v in lic_rows.items()
-                    )
-                    st.markdown(f'<table class="spec-table">{lic_html}</table>', unsafe_allow_html=True)
-                    if match_status == "locked":
-                        st.caption("✅ 已由本機對照表鎖定此執照。")
-                    elif match_status in ["auto_exact", "auto_road"]:
-                        st.caption("✅ 已依路段＋樓層數自動鎖定並存入對照表。")
+
+                # --- 組裝漢寶捷運學府6 同款 14 項基本資料（不含銷售率）---
+                spec_overrides = load_spec_overrides()
+                ov = spec_overrides.get(selected_case, {})
+
+                area_by_room = []
+                if n_filtered > 0 and "格局" in case_df.columns:
+                    tmp_df = case_df.copy()
+                    tmp_df["房數"] = tmp_df["格局"].astype(str).str.extract(r"(\d+房)")[0]
+                    tmp_df["純建坪"] = tmp_df["建坪"] - tmp_df.get("車位坪", 0)
+                    for rm, grp in tmp_df.dropna(subset=["房數"]).groupby("房數"):
+                        a_min, a_max = grp["純建坪"].min(), grp["純建坪"].max()
+                        if pd.notna(a_min) and a_max > 0:
+                            area_by_room.append(f"{rm}：{a_min:.0f}–{a_max:.0f}坪" if abs(a_max - a_min) >= 1 else f"{rm}：{a_min:.0f}坪")
+                auto_area_plan = "，".join(area_by_room) if area_by_room else spec.get("坪數規劃", "-")
+
+                latest_roc_yr = int(latest_ym[:4]) - 1911 if latest_ym[:4].isdigit() else 115
+                park_part = f"，車位均{park_avg:.0f}萬" if park_avg > 0 else ""
+                auto_price_str = f"{latest_roc_yr}年實登{n_filtered}筆均{avg_unit:.1f}萬{park_part}"
+
+                lic_prop = matched_lic.get("proprietor", "") if matched_lic else ""
+                lic_zone = matched_lic.get("land_use_zoning", "") if matched_lic else ""
+                lic_stories = matched_lic.get("number_of_stories", "") if matched_lic else ""
+
+                spec_items = [
+                    ("投資興建", ov.get("投資興建") or lic_prop or "待確認", True),
+                    ("基地位置", ov.get("基地位置") or spec.get("基地位置", "待確認"), False),
+                    ("使用分區", ov.get("使用分區") or lic_zone or "待確認", False),
+                    ("基地面積", ov.get("基地面積") or "待確認", True),
+                    ("建築設計", ov.get("建築設計") or "待確認", False),
+                    ("營造公司", ov.get("營造公司") or "待確認", False),
+                    ("房屋結構", ov.get("房屋結構") or "RC", False),
+                    ("樓層規劃", ov.get("樓層規劃") or (f"{lic_stories}F" if lic_stories else spec.get("樓層規劃", "待確認")), True),
+                    ("棟戶規劃", ov.get("棟戶規劃") or spec.get("棟戶規劃", "待確認"), True),
+                    ("坪數規劃", ov.get("坪數規劃") or auto_area_plan, True),
+                    ("成交價格", ov.get("成交價格") or auto_price_str, True),
+                    ("公設比", ov.get("公設比") or spec.get("實測公設比", "待確認"), False),
+                    ("完工日期", ov.get("完工日期") or "待確認", False),
+                    ("推案時間", ov.get("推案時間") or f"{first_ym.replace('-', '年')}月（依首筆實登）", True),
+                ]
+
+                st.markdown('<div class="spec-section-title">➢ 基本資料</div>', unsafe_allow_html=True)
+                spec_html = '<div class="spec-list">'
+                for k, v, is_hl in spec_items:
+                    cls = "spec-row highlight" if is_hl else "spec-row"
+                    spec_html += f'<div class="{cls}">{k}：{v}</div>'
+                spec_html += '</div>'
+                st.markdown(spec_html, unsafe_allow_html=True)
+
+                feat_text = ov.get("個案特色", "")
+                st.markdown('<div class="spec-section-title">➢ 個案特色</div>', unsafe_allow_html=True)
+                if feat_text.strip():
+                    lis = "".join(f"<li>{line.strip()}</li>" for line in feat_text.splitlines() if line.strip())
+                    st.markdown(f'<ul class="spec-feat-ul">{lis}</ul>', unsafe_allow_html=True)
+                else:
+                    st.caption("尚未填寫個案特色，可點擊下方按鈕自動搜尋補齊。")
+
+                # --- 一鍵上網搜尋並補齊缺漏欄位（永久存檔、不覆蓋實登與手動資料）---
+                if st.button("🔍 自動上網搜尋並補齊缺漏欄位", key=f"autofill_{selected_case}", use_container_width=True):
+                    with st.spinner("透過 Google 搜尋建案規格表（抓到後永久存檔）..."):
+                        found, err = auto_fill_spec_with_search(selected_case, district)
+                        if err:
+                            if "429" in err or "RESOURCE_EXHAUSTED" in err:
+                                st.warning("Gemini API 免費額度已達上限（429），請稍後再試或展開下方手動補齊。")
+                            else:
+                                st.error(f"搜尋或解析失敗：{err}")
+                        elif found:
+                            cur = spec_overrides.get(selected_case, {})
+                            for k, v in found.items():
+                                if v and not str(cur.get(k, "")).strip():
+                                    cur[k] = str(v).strip()
+                            spec_overrides[selected_case] = cur
+                            save_spec_overrides(spec_overrides)
+                            st.success("已自動搜尋並補齊欄位（已永久存檔）！")
+                            st.rerun()
+
+                # --- 手動微調表單 ---
+                with st.expander("✏️ 編輯 / 補齊此建案基本資料與特色"):
+                    with st.form(key=f"spec_form_{selected_case}"):
+                        e_inv = st.text_input("投資興建", value=ov.get("投資興建", lic_prop))
+                        e_loc = st.text_input("基地位置", value=ov.get("基地位置", spec.get("基地位置", "")))
+                        e_zone = st.text_input("使用分區", value=ov.get("使用分區", lic_zone))
+                        e_area = st.text_input("基地面積", value=ov.get("基地面積", ""), placeholder="例：1,141坪")
+                        e_arch = st.text_input("建築設計", value=ov.get("建築設計", ""))
+                        e_build = st.text_input("營造公司", value=ov.get("營造公司", ""))
+                        e_struct = st.text_input("房屋結構", value=ov.get("房屋結構", "RC"))
+                        e_floor = st.text_input("樓層規劃", value=ov.get("樓層規劃", f"{lic_stories}F" if lic_stories else ""))
+                        e_unit = st.text_input("棟戶規劃", value=ov.get("棟戶規劃", ""), placeholder="例：2棟，309戶住家，13戶店面")
+                        e_ping = st.text_input("坪數規劃", value=ov.get("坪數規劃", auto_area_plan))
+                        e_ratio = st.text_input("公設比", value=ov.get("公設比", ""))
+                        e_done = st.text_input("完工日期", value=ov.get("完工日期", ""), placeholder="例：2030年Q4")
+                        e_launch = st.text_input("推案時間", value=ov.get("推案時間", f"{first_ym.replace('-', '年')}月"))
+                        e_feat = st.text_area("個案特色（一行一點）", value=ov.get("個案特色", ""), height=90)
+                        if st.form_submit_button("💾 永久儲存基本資料", use_container_width=True):
+                            spec_overrides[selected_case] = {
+                                "投資興建": e_inv, "基地位置": e_loc, "使用分區": e_zone,
+                                "基地面積": e_area, "建築設計": e_arch, "營造公司": e_build,
+                                "房屋結構": e_struct, "樓層規劃": e_floor, "棟戶規劃": e_unit,
+                                "坪數規劃": e_ping, "公設比": e_ratio, "完工日期": e_done,
+                                "推案時間": e_launch, "個案特色": e_feat,
+                            }
+                            save_spec_overrides(spec_overrides)
+                            st.success("已儲存！下次開啟直接套用此版面。")
+                            st.rerun()
 
                 if match_status == "multi" and len(cand_df) > 1:
-                    with st.expander("同路段有多筆執照，點選正確一筆永久鎖定"):
+                    with st.expander("🏛️ 同路段有多筆執照，點選正確一筆永久鎖定"):
                         opts = {
                             f"{r.get('license_number','')}｜{r.get('proprietor','')}｜{r.get('number_of_stories','')}層｜{str(r.get('building_site',''))[:18]}": str(r.get("license_number", ""))
                             for _, r in cand_df.iterrows()
@@ -1049,22 +1178,19 @@ with tab1:
                             save_license_map(lic_map)
                             st.success("已鎖定！下次開啟自動帶出。")
                             st.rerun()
-                elif match_status == "no_data":
-                    st.caption("※ 尚未下載建照／使照快取，請按左側「同步雙北建照使照」。")
-                elif match_status == "not_found":
-                    st.caption("※ 公開執照快取暫無同路段吻合紀錄（預售案可能尚未核發使照）。")
 
+                # --- 個案基地與地籍分界小地圖 ---
                 geo_map = load_geo_cache()
                 coord = geocode_address(spec.get("基地位置", ""), district, geo_map, fallback_case_name=selected_case)
                 if coord:
                     mini_m = folium.Map(
                         location=coord,
                         zoom_start=17,
-                        tiles="https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}",
+                        tiles="[https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/](https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/){z}/{y}/{x}",
                         attr="內政部國土測繪中心",
                     )
                     folium.TileLayer(
-                        tiles="https://wmts.nlsc.gov.tw/wmts/LANDSECT/default/GoogleMapsCompatible/{z}/{y}/{x}",
+                        tiles="[https://wmts.nlsc.gov.tw/wmts/LANDSECT/default/GoogleMapsCompatible/](https://wmts.nlsc.gov.tw/wmts/LANDSECT/default/GoogleMapsCompatible/){z}/{y}/{x}",
                         attr="NLSC 地籍圖",
                         name="地籍分界",
                         overlay=True,
@@ -1077,8 +1203,8 @@ with tab1:
                     ).add_to(mini_m)
                     folium.LayerControl().add_to(mini_m)
 
-                    st.markdown("**🗺️ 基地位置與地籍分界**")
-                    st_folium(mini_m, width=None, height=280, returned_objects=[])
+                    st.markdown('<div class="spec-section-title">➢ 基地位置與地籍分界</div>', unsafe_allow_html=True)
+                    st_folium(mini_m, width=None, height=260, returned_objects=[])
 
                 with st.expander("📍 手動修正此建案座標（貼上 Google Maps 經緯度）"):
                     col_lat, col_lon = st.columns(2)
@@ -1093,7 +1219,7 @@ with tab1:
                         st.rerun()
 
                 if is_tpe:
-                    st.link_button("🏛️ 台北市建管處執照存根查詢", "https://dba.gov.taipei/", use_container_width=True)
+                    st.link_button("🏛️ 台北市建管處執照存根查詢", "[https://dba.gov.taipei/](https://dba.gov.taipei/)", use_container_width=True)
                 else:
                     st.link_button("🏛️ 開啟新北建物套繪圖台 (GeoViewer)", NTPC_GEOVIEWER_URL, use_container_width=True)
 
