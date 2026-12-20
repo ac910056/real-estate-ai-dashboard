@@ -82,7 +82,7 @@ def fetch_moi_opendata(target_districts=("中和區", "永和區", "板橋區"))
             cleaned_rows.append({
                 "建案名稱": str(row.get("建案名稱", row.get("鄉鎮市區", "未命名"))),
                 "行政區": str(row.get("鄉鎮市區", "")),
-                "交易年月": str(row.get("交易年月日", ""))[:5], # 例如 11509
+                "交易年月": f"{str(row.get('交易年月日', ''))[:3]}/{str(row.get('交易年月日', ''))[3:5]}", # 顯示為 115/10
                 "門牌": str(row.get("土地位置建物門牌", "")),
                 "樓層": floor,
                 "總價(萬)": round(total_price, 1),
