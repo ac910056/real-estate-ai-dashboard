@@ -13,7 +13,7 @@ import google.generativeai as genai
 # --- 網頁設定 ---
 st.set_page_config(page_title="甲桂林廣告雙北實登｜業主報告版", layout="wide")
 
-# --- 自訂 CSS：白底圓角卡片＋標準銷控表 ---
+# --- 自訂 CSS：白底圓角卡片＋分棟上色銷控表 ---
 st.markdown("""
 <style>
     .block-container { padding-top: 1.8rem; padding-bottom: 2.5rem; max-width: 1260px; }
@@ -41,18 +41,19 @@ st.markdown("""
     .stTabs [data-baseweb="tab-list"] { gap: 24px; border-bottom: 1px solid #E2E8F0; }
     .stTabs [data-baseweb="tab"] { font-size: 0.98rem; font-weight: 600; color: #64748B; padding-bottom: 10px; }
     .stTabs [aria-selected="true"] { color: #2563EB !important; border-bottom: 2px solid #2563EB !important; }
-    /* 銷控表 HTML 樣式 */
-    .matrix-wrap { overflow-x: auto; border: 1px solid #CBD5E1; border-radius: 8px; margin-top: 10px; }
+    /* 銷控表 HTML 樣式（含分棟粗分隔線）*/
+    .matrix-wrap { overflow-x: auto; border: 1px solid #94A3B8; border-radius: 8px; margin-top: 10px; }
     table.sales-matrix { width: 100%; border-collapse: collapse; font-size: 0.84rem; text-align: center; }
     table.sales-matrix th {
-        background: #EFF6FF; color: #0F172A; border: 1px solid #CBD5E1;
+        color: #0F172A; border: 1px solid #CBD5E1;
         padding: 6px 8px; font-weight: 700; white-space: nowrap;
     }
-    table.sales-matrix th.sub-head { background: #F8FAFC; font-weight: 600; font-size: 0.8rem; color: #334155; }
+    table.sales-matrix th.sub-head { font-weight: 600; font-size: 0.8rem; color: #1E293B; }
     table.sales-matrix td {
         border: 1px solid #E2E8F0; padding: 5px 8px; white-space: nowrap; height: 28px;
     }
-    table.sales-matrix td.floor-col { background: #F8FAFC; font-weight: 700; color: #0F172A; width: 56px; }
+    table.sales-matrix td.floor-col { background: #F8FAFC; font-weight: 700; color: #0F172A; width: 56px; border-right: 2px solid #334155 !important; }
+    table.sales-matrix .bldg-sep { border-left: 2px solid #334155 !important; }
     .price-2026 { color: #DC2626; font-weight: 700; }
     .price-old { color: #0F172A; font-weight: 600; }
     .info-section-title { font-size: 1.15rem; font-weight: 800; color: #1E3A8A; margin-bottom: 8px; }
@@ -79,22 +80,46 @@ def format_ym(raw_date_str):
         return f"{roc_y + 1911}-{m}"
     return str(raw_date_str)[:7]
 
-# --- 精準清理戶號（A1-07F號 -> A1；A10-12F號 -> A10；C棟02F號 -> C棟）---
+# --- 精準清理棟別與戶號 ---
+#   "A棟A3-17F號" -> "A棟A3"
+#   "E-02F號"     -> "E"
+#   "A11-12F號"   -> "A11"
 def clean_unit_no(raw_unit):
     if pd.isna(raw_unit):
         return ""
     u = str(raw_unit).strip()
-    # 1. 有 "-" 先取前半段（例：A1-07F號 -> A1、A10-05F號 -> A10）
     if "-" in u:
         u = u.split("-")[0].strip()
-    # 2. 移除如 "02F號"、"12F"、"09樓" 等樓層尾綴（例：C棟02F號 -> C棟）
     u = re.sub(r"\d{1,2}\s*[Ff樓]\s*號?$", "", u)
     u = u.replace("號", "").strip()
     return u
 
-# --- 戶號自然排序（讓 A2 排在 A10 前面）---
+# --- 提取分棟群組代碼（用來決定上色與粗分隔線位置）---
+def get_building_group(unit_label):
+    s = str(unit_label).strip()
+    m_dong = re.match(r"^([A-Za-z0-9一二三四五六七八九十]+棟)", s)
+    if m_dong:
+        return m_dong.group(1)
+    m_alpha = re.match(r"^([A-Za-z]+)", s)
+    if m_alpha:
+        return m_alpha.group(1).upper()
+    return "一般"
+
+# --- 戶號自然排序（A2 排在 A10 前面，並依棟別分群）---
 def natural_sort_key(s):
     return [int(text) if text.isdigit() else text.lower() for text in re.split(r"(\d+)", str(s))]
+
+# --- 分棟柔和色票 ---
+BLDG_PALETTE = [
+    "#E2E8F0",  # 灰藍
+    "#FDE8E8",  # 粉橘
+    "#E0F2FE",  # 天藍
+    "#FEF3C7",  # 淡黃
+    "#DCFCE7",  # 淡綠
+    "#F3E8FF",  # 淡紫
+    "#F1F5F9",  # 霧灰
+    "#FFEDD5",  # 暖杏
+]
 
 # --- 自動抓取 Google 新聞 RSS ---
 @st.cache_data(ttl=600)
@@ -117,10 +142,9 @@ def fetch_real_estate_news(query, max_items=15):
     except Exception:
         return []
 
-# --- 直接上網搜集建案公開片段，再由 Gemini 交叉彙整（免試算表、真實聯網）---
+# --- 上網搜集建案公開片段，再由 Gemini 交叉彙整 ---
 @st.cache_data(ttl=3600)
 def get_ai_basic_info(case_name, dist, first_ym, deal_summary_str):
-    # 透過多組關鍵字抓取公開報導與網頁標題/摘要
     snippets = []
     for kw in [
         f'"{case_name}" 基地面積 投資興建 樓層',
@@ -162,77 +186,7 @@ def get_ai_basic_info(case_name, dist, first_ym, deal_summary_str):
     res = genai.GenerativeModel("gemini-3.5-flash-lite").generate_content(info_prompt)
     return res.text
 
-# --- 解析手動上傳的內政部 Excel（相容「偉鉅中山双匯.xlsx」這類表頭在第 2 列的格式）---
-def parse_uploaded_excel(file_obj):
-    if file_obj.name.endswith(".csv"):
-        raw = pd.read_csv(file_obj)
-    else:
-        raw = pd.read_excel(file_obj)
-        # 偵測是否為內政部匯出檔（第 1 列為長標題，第 2 列才是「建物坐落、棟及號、建案名稱...」）
-        first_col_name = str(raw.columns[0])
-        if "預售屋案件" in first_col_name or "資料來源" in first_col_name or "Unnamed" in str(raw.columns[1]):
-            file_obj.seek(0)
-            raw = pd.read_excel(file_obj, skiprows=1)
-
-    # 清理欄位名稱換行與空白
-    raw.columns = [re.sub(r"\s+", "", str(c)) for c in raw.columns]
-
-    # 如果已經是清洗好的標準格式就直接回傳
-    if "扣車位單價" in raw.columns and "交易年月" in raw.columns:
-        return raw
-
-    cleaned_rows = []
-    for _, row in raw.iterrows():
-        try:
-            case_name = str(row.get("建案名稱", "未命名")).strip()
-            addr = str(row.get("建物坐落", row.get("土地位置建物門牌", ""))).strip()
-            unit_clean = clean_unit_no(row.get("棟及號", ""))
-            ym_str = format_ym(row.get("交易日期", row.get("交易年月日", "")))
-            if len(ym_str) >= 4 and ym_str[:4].isdigit() and int(ym_str[:4]) < 2025:
-                continue
-
-            total_price = pd.to_numeric(row.get("總價(萬元)", 0), errors="coerce") or 0
-            total_area = pd.to_numeric(row.get("總面積(坪)", 0), errors="coerce") or 0
-            park_price = pd.to_numeric(row.get("車位總價(萬元)", 0), errors="coerce") or 0
-            unit_price = pd.to_numeric(row.get("單價(萬元/坪)", 0), errors="coerce") or 0
-
-            # 解析樓層（例： "2/15" -> "2F"）
-            floor_raw = str(row.get("樓別/樓高", row.get("移轉層次", ""))).strip()
-            floor = floor_raw.split("/")[0].strip() if "/" in floor_raw else floor_raw
-
-            cancel_str = str(row.get("解約情形", ""))
-            note = str(row.get("備註", "")) if pd.notna(row.get("備註")) else ""
-            tags = []
-            if "露" in note: tags.append("露")
-            if "裝" in note: tags.append("裝")
-            if "特殊" in note or "親友" in note: tags.append("特")
-            is_excluded = "是" if ("解約" in cancel_str or "解約" in note or floor in ["1", "一層"]) else "否"
-
-            # 粗略抓取行政區
-            dist_match = re.search(r"([^\s]{2,3}[市縣]?[^\s]{2,3}[區鄉鎮市])", addr)
-            dist = dist_match.group(1) if dist_match else "手動上傳"
-
-            cleaned_rows.append({
-                "建案名稱": case_name,
-                "行政區": dist,
-                "交易年月": ym_str,
-                "門牌": addr,
-                "戶號": unit_clean,
-                "樓層": floor,
-                "總價(萬)": round(float(total_price), 1),
-                "建坪": round(float(total_area), 2),
-                "車位價(萬)": round(float(park_price), 1),
-                "車位坪": 0.0,
-                "扣車位單價": round(float(unit_price), 2),
-                "格局": str(row.get("建物格局", "")),
-                "備註": "+".join(tags) if tags else note[:20],
-                "是否排除": is_excluded
-            })
-        except Exception:
-            continue
-    return pd.DataFrame(cleaned_rows)
-
-# --- 解析並清洗內政部雙北 CSV（含純戶號清洗與過濾 113 年以前資料）---
+# --- 解析並清洗內政部雙北 CSV（a=台北市, f=新北市）---
 def parse_moi_zip(content_bytes):
     z = zipfile.ZipFile(io.BytesIO(content_bytes))
     cleaned_rows = []
@@ -246,6 +200,7 @@ def parse_moi_zip(content_bytes):
         for _, row in raw_df.iterrows():
             try:
                 ym_str = format_ym(row.get("交易年月日", ""))
+                # 強制排除 114 年（2025年）以前的舊交易資料
                 if len(ym_str) >= 4 and ym_str[:4].isdigit() and int(ym_str[:4]) < 2025:
                     continue
 
@@ -310,7 +265,7 @@ def fetch_moi_opendata():
     combined = pd.concat(dfs, ignore_index=True)
     return combined.drop_duplicates(subset=["建案名稱", "門牌", "戶號", "樓層", "交易年月", "總價(萬)"])
 
-# --- 側邊欄：資料管理 ---
+# --- 側邊欄：資料同步 ---
 with st.sidebar:
     st.markdown("### 資料管理")
     current_roc = datetime.now().year - 1911
@@ -325,24 +280,18 @@ with st.sidebar:
                     st.warning("目前內政部伺服器未回傳有效資料。")
             except Exception as e:
                 st.error(f"連線逾時：{e}")
-    uploaded_file = st.file_uploader("手動上傳實登 Excel (.xlsx/.csv)", type=["xlsx", "csv"])
     st.divider()
     exclude_bad = st.checkbox("排除一樓店面與解約戶", value=True)
     exclude_special = st.checkbox("排除特殊戶（露/特/裝）", value=False)
 
 # --- 載入資料 ---
-if uploaded_file is not None:
-    df = parse_uploaded_excel(uploaded_file)
-elif "live_df" in st.session_state:
-    df = st.session_state["live_df"]
-else:
-    df = pd.DataFrame()
+df = st.session_state.get("live_df", pd.DataFrame())
 
 if df.empty:
-    st.info(f"請展開左側欄點擊「🔄 同步雙北實登 (114–{current_roc}年)」，或直接拖入內政部下載的實登 Excel 檔案。")
+    st.info(f"請展開左側欄點擊「🔄 同步雙北實登 (114–{current_roc}年)」載入最新資料。")
     st.stop()
 
-# 數值與時間欄位整理（強制從 114 年起算）
+# 數值與時間欄位整理
 for col in ["總價(萬)", "建坪", "扣車位單價", "車位價(萬)"]:
     if col in df.columns:
         df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -532,9 +481,9 @@ with tab2:
 with tab3:
     st.markdown(f"#### {display_title}｜銷控表")
     if is_area_view:
-        st.info("請在上方搜尋列選擇「單一建案」，即可檢視該建案的樓層×戶號銷控表。")
+        st.info("請在上方搜尋列選擇「單一建案」，即可檢視該建案的分棟×樓層×戶號銷控表。")
     elif n_filtered > 0:
-        st.caption("紅字粗體代表 2026（115年）成交，黑字代表 2025（114年）成交；已保留完整戶號（A1、A2、A10、C棟...）垂直排列。")
+        st.caption("紅字粗體代表 2026（115年）成交，黑字代表 2025（114年）成交；已自動分棟上色並加上粗分隔線。")
         pivot_src = case_df.copy()
 
         def parse_floor_num(f_str):
@@ -565,27 +514,42 @@ with tab3:
             )
 
         units = sorted(pivot_src["橫軸戶別"].dropna().unique().tolist(), key=natural_sort_key)
+        bldg_groups = [get_building_group(u) for u in units]
+        unique_bldgs = list(dict.fromkeys(bldg_groups))
+        bldg_color_map = {b: BLDG_PALETTE[i % len(BLDG_PALETTE)] for i, b in enumerate(unique_bldgs)}
         max_f = int(pivot_src["樓層數"].max()) if pivot_src["樓層數"].max() > 0 else 15
 
         html = ['<div class="matrix-wrap"><table class="sales-matrix">']
-        html.append('<thead><tr><th>樓層＼戶號</th>')
-        for u in units:
-            html.append(f'<th>{u}</th>')
+        # 第一列：戶號（分棟上色＋粗線分隔）
+        html.append('<thead><tr><th style="background:#F8FAFC; border-right:2px solid #334155;">樓層＼戶號</th>')
+        for idx, u in enumerate(units):
+            bg = bldg_color_map[bldg_groups[idx]]
+            sep_cls = ' class="bldg-sep"' if (idx > 0 and bldg_groups[idx] != bldg_groups[idx - 1]) else ''
+            html.append(f'<th{sep_cls} style="background:{bg};">{u}</th>')
         html.append('</tr>')
-        html.append('<tr><th class="sub-head">平均建坪</th>')
-        for u in units:
+        # 第二列：平均建坪
+        html.append('<tr><th class="sub-head" style="background:#F8FAFC; border-right:2px solid #334155;">平均建坪</th>')
+        for idx, u in enumerate(units):
+            bg = bldg_color_map[bldg_groups[idx]]
+            sep_cls = ' bldg-sep' if (idx > 0 and bldg_groups[idx] != bldg_groups[idx - 1]) else ''
             avg_a = pivot_src[pivot_src["橫軸戶別"] == u]["建坪"].mean()
-            html.append(f'<th class="sub-head">{avg_a:.1f}坪</th>' if pd.notna(avg_a) else '<th class="sub-head">-</th>')
+            txt = f"{avg_a:.1f}坪" if pd.notna(avg_a) else "-"
+            html.append(f'<th class="sub-head{sep_cls}" style="background:{bg};">{txt}</th>')
         html.append('</tr>')
-        html.append('<tr><th class="sub-head">平均總價</th>')
-        for u in units:
+        # 第三列：平均總價
+        html.append('<tr><th class="sub-head" style="background:#F8FAFC; border-right:2px solid #334155; border-bottom:2px solid #334155;">平均總價</th>')
+        for idx, u in enumerate(units):
+            bg = bldg_color_map[bldg_groups[idx]]
+            sep_cls = ' bldg-sep' if (idx > 0 and bldg_groups[idx] != bldg_groups[idx - 1]) else ''
             avg_t = pivot_src[pivot_src["橫軸戶別"] == u]["總價(萬)"].mean()
-            html.append(f'<th class="sub-head">{avg_t:,.0f}萬</th>' if pd.notna(avg_t) else '<th class="sub-head">-</th>')
+            txt = f"{avg_t:,.0f}萬" if pd.notna(avg_t) else "-"
+            html.append(f'<th class="sub-head{sep_cls}" style="background:{bg}; border-bottom:2px solid #334155;">{txt}</th>')
         html.append('</tr></thead><tbody>')
 
         for f in range(max_f, 0, -1):
             html.append(f'<tr><td class="floor-col">{f}F</td>')
-            for u in units:
+            for idx, u in enumerate(units):
+                sep_cls = 'bldg-sep' if (idx > 0 and bldg_groups[idx] != bldg_groups[idx - 1]) else ''
                 sub = pivot_src[(pivot_src["樓層數"] == f) & (pivot_src["橫軸戶別"] == u)]
                 if len(sub) > 0:
                     row = sub.iloc[0]
@@ -598,9 +562,11 @@ with tab3:
                             tag = f"({t})"
                             break
                     cls = "price-2026" if ("2026" in ym or "115" in ym) else "price-old"
-                    html.append(f'<td class="{cls}">{unit_p:.2f}萬{tag}</td>')
+                    full_cls = f"{cls} {sep_cls}".strip()
+                    html.append(f'<td class="{full_cls}">{unit_p:.2f}萬{tag}</td>')
                 else:
-                    html.append('<td></td>')
+                    td_cls = f' class="{sep_cls}"' if sep_cls else ''
+                    html.append(f'<td{td_cls}></td>')
             html.append('</tr>')
         html.append('</tbody></table></div>')
         st.markdown("".join(html), unsafe_allow_html=True)
