@@ -55,11 +55,6 @@ st.markdown("""
     table.sales-matrix td.floor-col { background: #F8FAFC; font-weight: 700; color: #0F172A; width: 56px; }
     .price-2026 { color: #DC2626; font-weight: 700; }
     .price-old { color: #0F172A; font-weight: 600; }
-    /* 基本資料卡片 */
-    .info-box {
-        background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px;
-        padding: 20px 26px; margin-top: 10px; line-height: 1.9;
-    }
     .info-section-title { font-size: 1.15rem; font-weight: 800; color: #1E3A8A; margin-bottom: 8px; }
     .news-card {
         border: 1px solid #E2E8F0; border-radius: 10px; padding: 14px 18px;
@@ -105,14 +100,22 @@ def format_ym(raw_date_str):
         return f"{roc_y + 1911}-{m}"
     return str(raw_date_str)[:7]
 
-# --- 清理戶號（移除 -07F、12F、號 等字樣，只留純戶號如 A1、A10）---
+# --- 精準清理戶號（保留 A1、A2、A10、B3，只移除 -07F / 12F / 號 等樓層尾綴）---
 def clean_unit_no(raw_unit):
     if pd.isna(raw_unit):
         return ""
     u = str(raw_unit).strip()
-    u = re.sub(r"[-_ ]?\d+F?號?$", "", u)
+    # 移除如 "-07F號"、"-12F"、"09F號"、"12樓"
+    if "-" in u:
+        u = u.split("-")[0].strip()
+    u = re.sub(r"\d+F號?$", "", u, flags=re.IGNORECASE)
+    u = re.sub(r"\d+樓號?$", "", u)
     u = u.replace("號", "").strip()
     return u
+
+# --- 戶號自然排序（讓 A2 排在 A10 前面）---
+def natural_sort_key(s):
+    return [int(text) if text.isdigit() else text.lower() for text in re.split(r"(\d+)", str(s))]
 
 # --- 自動抓取 Google 新聞 RSS ---
 @st.cache_data(ttl=600)
@@ -134,14 +137,16 @@ def fetch_real_estate_news(query):
     except Exception:
         return []
 
-# --- AI 自動彙整建案基本資料（已更新為 gemini-3.5-flash-lite）---
+# --- AI 聯網多方比較彙整建案基本資料（不限 591，自動搜尋樂居/好房網/建商官網/新聞）---
 @st.cache_data(ttl=3600)
 def get_ai_basic_info(case_name, dist, first_ym, deal_summary_str):
     info_prompt = f"""
-    你是專業房地產代銷研究員。請根據公開資訊整理台灣建案「{case_name}」（位於{dist}）的基本資料與個案特色。
-    不確定的欄位請直接寫「待確認」，切勿編造數字。請嚴格依照以下格式輸出（不要寫銷售率）：
+    你是專業房地產代銷研究員。請透過網路搜尋多方比較公開資訊（包含樂居、591、好房網、建商官網、財經新聞等），整理台灣建案「{case_name}」（位於{dist}）的基本資料與個案特色。
+    不要只查 591，只要網路上查得到的真實數據請直接填入；若多方查證後仍無公開資訊才填「待確認」。不要寫銷售率。
 
-    ➤ **基本資料**
+    請嚴格使用以下 Markdown 條列格式輸出（每一項換行）：
+
+    #### ➤ 基本資料
     - **投資興建**：
     - **基地位置**：
     - **使用分區**：
@@ -157,11 +162,18 @@ def get_ai_basic_info(case_name, dist, first_ym, deal_summary_str):
     - **完工日期**：
     - **推案時間**：{first_ym}（依首筆實價登錄年月）
 
-    ➤ **個案特色**
+    #### ➤ 個案特色
     - （請列出 2～3 點該案或該生活圈最具代表性的交通、學區、商業或產品特色）
     """
-    res = genai.GenerativeModel("gemini-3.5-flash-lite").generate_content(info_prompt)
-    return res.text
+    model = genai.GenerativeModel("gemini-3.5-flash-lite")
+    try:
+        # 啟用 Google 聯網搜尋
+        res = model.generate_content(info_prompt, tools=[{"google_search": {}}])
+        return res.text
+    except Exception:
+        # 若當前 SDK 版本不支援字典格式，自動退回純文字生成
+        res = model.generate_content(info_prompt)
+        return res.text
 
 # --- 解析並清洗內政部雙北 CSV（含純戶號清洗與過濾 113 年以前資料）---
 def parse_moi_zip(content_bytes):
@@ -197,7 +209,6 @@ def parse_moi_zip(content_bytes):
                 is_excluded = "是" if ("解約" in note or ("商業" in main_use and "一層" in floor) or floor == "一層") else "否"
                 dist = f"{city_name}{str(row.get('鄉鎮市區', ''))}"
 
-                # 讀取內政部預售屋「棟及號」欄位並清洗為純戶號
                 unit_clean = clean_unit_no(row.get("棟及號", ""))
 
                 cleaned_rows.append({
@@ -444,17 +455,18 @@ with tab1:
         with col_info_h:
             st.markdown(f'<div class="info-section-title">{selected_case}｜建案基本資料與個案特色</div>', unsafe_allow_html=True)
         with col_info_link:
-            search_q = urllib.parse.quote(f"{selected_case} 591 新建案")
-            st.link_button("🔍 去 591 核對原案", f"https://www.google.com/search?q={search_q}", use_container_width=True)
+            search_q = urllib.parse.quote(f"{selected_case} 樂居 建案")
+            st.link_button("🔍 外部網站核對原案", f"https://www.google.com/search?q={search_q}", use_container_width=True)
 
         if not GEMINI_API_KEY:
             st.warning("請至 Streamlit 後台 Manage app → Settings → Secrets 新增 GEMINI_API_KEY，即可自動顯示完整基本資料。")
         else:
             deal_str = f"實登 {n_filtered} 筆，均價 {avg_unit:.1f} 萬/坪{park_str}"
-            with st.spinner(f"正在載入「{selected_case}」基本資料..."):
+            with st.spinner(f"正在聯網搜尋並比對「{selected_case}」公開基本資料..."):
                 try:
                     info_md = get_ai_basic_info(selected_case, district, first_ym, deal_str)
-                    st.markdown(f'<div class="info-box">{info_md}</div>', unsafe_allow_html=True)
+                    with st.container(border=True):
+                        st.markdown(info_md)
                 except Exception as e:
                     st.error(f"基本資料載入失敗：{e}")
 
@@ -467,7 +479,7 @@ with tab3:
     if is_area_view:
         st.info("請在上方搜尋列選擇「單一建案」，即可檢視該建案的樓層×戶號銷控表。")
     elif n_filtered > 0:
-        st.caption("紅字粗體代表 2026（115年）成交，黑字代表 2025（114年）成交；已自動剔除「棟及號」裡的樓層字樣，僅留純戶號垂直排列。")
+        st.caption("紅字粗體代表 2026（115年）成交，黑字代表 2025（114年）成交；已保留完整戶號（A1、A2、A10...）垂直排列。")
         pivot_src = case_df.copy()
 
         def parse_floor_num(f_str):
@@ -487,7 +499,6 @@ with tab3:
 
         pivot_src["樓層數"] = pivot_src["樓層"].apply(parse_floor_num)
 
-        # 優先讀取「戶別」或清洗後的純「戶號」欄位
         if "戶別" in pivot_src.columns and pivot_src["戶別"].astype(str).str.strip().replace("nan", "").ne("").any():
             pivot_src["橫軸戶別"] = pivot_src["戶別"].apply(clean_unit_no)
         elif "戶號" in pivot_src.columns and pivot_src["戶號"].astype(str).str.strip().replace("nan", "").ne("").any():
@@ -500,7 +511,7 @@ with tab3:
                 axis=1
             )
 
-        units = sorted(pivot_src["橫軸戶別"].dropna().unique().tolist())
+        units = sorted(pivot_src["橫軸戶別"].dropna().unique().tolist(), key=natural_sort_key)
         max_f = int(pivot_src["樓層數"].max()) if pivot_src["樓層數"].max() > 0 else 15
 
         html = ['<div class="matrix-wrap"><table class="sales-matrix">']
