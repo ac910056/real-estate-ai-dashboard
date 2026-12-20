@@ -1055,14 +1055,12 @@ with tab1:
             with st.container(border=True):
                 spec, max_tf = build_spec_from_moi(case_df, district, first_ym, latest_ym, avg_unit, min_unit, max_unit, park_avg)
 
-                # 先跑雙北建照／使照三層比對，讓起造人、使用分區、樓層直接帶入基本資料
                 is_tpe = ("台北" in district or "臺北" in district)
                 active_lic_df = tpe_lic_df if is_tpe else ntpc_lic_df
                 matched_lic, cand_df, match_status = match_license(
                     selected_case, district, spec.get("基地位置", ""), max_tf, active_lic_df, lic_map
                 )
 
-                # --- 組裝漢寶捷運學府6 同款 14 項基本資料（不含銷售率）---
                 spec_overrides = load_spec_overrides()
                 ov = spec_overrides.get(selected_case, {})
 
@@ -1118,7 +1116,6 @@ with tab1:
                 else:
                     st.caption("尚未填寫個案特色，可點擊下方按鈕自動搜尋補齊。")
 
-                # --- 一鍵上網搜尋並補齊缺漏欄位（永久存檔、不覆蓋實登與手動資料）---
                 if st.button("🔍 自動上網搜尋並補齊缺漏欄位", key=f"autofill_{selected_case}", use_container_width=True):
                     with st.spinner("透過 Google 搜尋建案規格表（抓到後永久存檔）..."):
                         found, err = auto_fill_spec_with_search(selected_case, district)
@@ -1137,7 +1134,6 @@ with tab1:
                             st.success("已自動搜尋並補齊欄位（已永久存檔）！")
                             st.rerun()
 
-                # --- 手動微調表單 ---
                 with st.expander("✏️ 編輯 / 補齊此建案基本資料與特色"):
                     with st.form(key=f"spec_form_{selected_case}"):
                         e_inv = st.text_input("投資興建", value=ov.get("投資興建", lic_prop))
@@ -1179,7 +1175,6 @@ with tab1:
                             st.success("已鎖定！下次開啟自動帶出。")
                             st.rerun()
 
-                # --- 個案基地與地籍分界小地圖 ---
                 geo_map = load_geo_cache()
                 coord = geocode_address(spec.get("基地位置", ""), district, geo_map, fallback_case_name=selected_case)
                 if coord:
