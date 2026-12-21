@@ -106,7 +106,7 @@ THEMES = {
         "header_sep": "#334155",
         "banner_bg": "",
         "banner_fg": "#1E293B",
-        "radius": "16px",
+        "radius": "14px",
         "shadow": "0 2px 10px rgba(30, 41, 59, 0.03)",
         "font_family": "'Noto Sans TC', 'Microsoft JhengHei', sans-serif",
         "editorial": False,
@@ -181,7 +181,7 @@ THEMES = {
         "header_sep": "#38BDF8",
         "banner_bg": "linear-gradient(90deg, #090D16 0%, #162036 100%)",
         "banner_fg": "#F8FAFC",
-        "radius": "14px",
+        "radius": "12px",
         "shadow": "0 8px 24px rgba(0, 0, 0, 0.35)",
         "font_family": "'Noto Sans TC', 'Microsoft JhengHei', sans-serif",
         "editorial": False,
@@ -218,10 +218,10 @@ if "theme_name" not in st.session_state:
 
 T = THEMES[st.session_state["theme_name"]]
 banner_css = (
-    f"background: {T['banner_bg']}; color: {T['banner_fg']}; padding: 18px 24px; "
-    f"border-radius: {T['radius']}; margin-bottom: 14px;"
+    f"background: {T['banner_bg']}; color: {T['banner_fg']}; padding: 12px 18px; "
+    f"border-radius: {T['radius']}; margin-bottom: 6px;"
     if T["banner_bg"]
-    else f"background: transparent; color: {T['text']}; padding: 4px 0 10px 0;"
+    else f"background: transparent; color: {T['text']}; padding: 0 0 4px 0;"
 )
 
 st.markdown(f"""
@@ -233,69 +233,71 @@ st.markdown(f"""
     [data-testid="stDecoration"] {{ display: none; }}
     [data-testid="stStatusWidget"] {{ visibility: hidden; }}
 
+    /* 全寬緊湊排版，大幅減少留白 */
     .stApp {{ background-color: {T['app_bg']}; color: {T['text']}; font-family: {T['font_family']}; }}
-    header[data-testid="stHeader"] {{ background: transparent; }}
-    .block-container {{ padding-top: 2.2rem; padding-bottom: 2.5rem; max-width: 1360px; }}
+    header[data-testid="stHeader"] {{ background: transparent; height: 0; }}
+    .block-container {{ padding: 1.1rem 1.8rem 1.8rem 1.8rem !important; max-width: 100% !important; }}
+    div[data-testid="stVerticalBlock"] {{ gap: 0.55rem; }}
 
     .brand-banner {{ {banner_css} }}
-    .brand-title {{ font-size: 1.35rem; font-weight: 800; letter-spacing: 0.02em; margin: 0; color: {T['banner_fg'] if T['banner_bg'] else T['text']}; }}
-    .brand-sub {{ font-size: 0.72rem; font-weight: 600; color: {T['accent']}; letter-spacing: 0.14em; text-transform: uppercase; margin-top: 2px; }}
+    .brand-title {{ font-size: 1.28rem; font-weight: 800; letter-spacing: 0.02em; margin: 0; color: {T['banner_fg'] if T['banner_bg'] else T['text']}; }}
+    .brand-sub {{ font-size: 0.68rem; font-weight: 600; color: {T['accent']}; letter-spacing: 0.14em; text-transform: uppercase; margin-top: 1px; }}
 
     .bento-card {{
         background: {T['card_bg']}; border: 1px solid {T['border']}; border-radius: {T['radius']};
-        padding: 22px 26px; box-shadow: {T['shadow']}; height: 100%;
+        padding: 16px 20px; box-shadow: {T['shadow']}; height: 100%;
     }}
-    .hero-head {{ display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }}
-    .hero-title {{ font-size: 1.25rem; font-weight: 800; color: {T['text']}; }}
+    .hero-head {{ display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }}
+    .hero-title {{ font-size: 1.2rem; font-weight: 800; color: {T['text']}; }}
     .hero-tag {{
-        background: {T['tag_bg']}; color: {T['tag_fg']}; font-size: 0.75rem; font-weight: 700;
-        padding: 4px 10px; border-radius: { '0px' if T['radius']=='0px' else '6px' };
+        background: {T['tag_bg']}; color: {T['tag_fg']}; font-size: 0.74rem; font-weight: 700;
+        padding: 3px 9px; border-radius: { '0px' if T['radius']=='0px' else '6px' };
     }}
-    .hero-kpi-row {{ display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 20px; }}
-    .hero-big-num {{ font-size: 3.1rem; font-weight: 800; color: {T['text']}; line-height: 1; letter-spacing: -0.02em; }}
-    .hero-big-unit {{ font-size: 1.05rem; font-weight: 600; color: {T['muted']}; margin-left: 6px; }}
-    .hero-sub-label {{ font-size: 0.82rem; color: {T['muted']}; margin-top: 6px; }}
-    .hero-speed-num {{ font-size: 2.1rem; font-weight: 800; color: {T['text']}; line-height: 1; }}
-    .hero-speed-unit {{ font-size: 0.9rem; font-weight: 600; color: {T['muted']}; margin-left: 4px; }}
+    .hero-kpi-row {{ display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 14px; }}
+    .hero-big-num {{ font-size: 2.8rem; font-weight: 800; color: {T['text']}; line-height: 1; letter-spacing: -0.02em; }}
+    .hero-big-unit {{ font-size: 1rem; font-weight: 600; color: {T['muted']}; margin-left: 5px; }}
+    .hero-sub-label {{ font-size: 0.78rem; color: {T['muted']}; margin-top: 4px; }}
+    .hero-speed-num {{ font-size: 1.95rem; font-weight: 800; color: {T['text']}; line-height: 1; }}
+    .hero-speed-unit {{ font-size: 0.86rem; font-weight: 600; color: {T['muted']}; margin-left: 4px; }}
 
-    .mini-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 8px; }}
+    .mini-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 4px; }}
     .mini-chip {{
         background: {T['chip_bg']}; border: 1px solid {T['border']};
-        border-radius: { '0px' if T['radius']=='0px' else '10px' }; padding: 12px 14px;
+        border-radius: { '0px' if T['radius']=='0px' else '8px' }; padding: 10px 12px;
     }}
-    .mini-label {{ font-size: 0.74rem; color: {T['muted']}; margin-bottom: 4px; }}
-    .mini-val {{ font-size: 1.02rem; font-weight: 800; color: {T['text']}; }}
-    .mini-unit {{ font-size: 0.74rem; font-weight: 500; color: {T['muted']}; margin-left: 2px; }}
+    .mini-label {{ font-size: 0.72rem; color: {T['muted']}; margin-bottom: 2px; }}
+    .mini-val {{ font-size: 0.98rem; font-weight: 800; color: {T['text']}; }}
+    .mini-unit {{ font-size: 0.72rem; font-weight: 500; color: {T['muted']}; margin-left: 2px; }}
 
     .spec-section-title {{
-        font-size: 1.02rem; font-weight: 800; color: {T['spec_title']};
-        margin: 8px 0 6px 0; display: flex; align-items: center; gap: 6px;
+        font-size: 0.98rem; font-weight: 800; color: {T['spec_title']};
+        margin: 6px 0 4px 0; display: flex; align-items: center; gap: 6px;
     }}
-    .spec-list {{ font-size: 0.88rem; line-height: 1.78; margin: 0 0 12px 0; }}
-    .spec-row {{ margin: 2px 0; color: {T['text']}; font-weight: 500; }}
+    .spec-list {{ font-size: 0.86rem; line-height: 1.68; margin: 0 0 8px 0; }}
+    .spec-row {{ margin: 1px 0; color: {T['text']}; font-weight: 500; }}
     .spec-row.highlight {{ color: {T['spec_hl']}; font-weight: 700; }}
-    .spec-feat-ul {{ margin: 4px 0 10px 18px; padding: 0; font-size: 0.86rem; line-height: 1.65; color: {T['text']}; }}
+    .spec-feat-ul {{ margin: 4px 0 8px 18px; padding: 0; font-size: 0.84rem; line-height: 1.6; color: {T['text']}; }}
 
-    .resale-grid {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0; }}
+    .resale-grid {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 6px 0; }}
     .resale-box {{
         background: {T['chip_bg']}; border: 1px solid {T['border']};
-        border-radius: { '0px' if T['radius']=='0px' else '8px' }; padding: 10px 8px; text-align: center;
+        border-radius: { '0px' if T['radius']=='0px' else '8px' }; padding: 8px 6px; text-align: center;
     }}
-    .resale-brand {{ font-size: 0.74rem; color: {T['muted']}; font-weight: 700; }}
-    .resale-num {{ font-size: 1.05rem; font-weight: 800; color: {T['spec_hl']}; margin-top: 2px; }}
+    .resale-brand {{ font-size: 0.72rem; color: {T['muted']}; font-weight: 700; }}
+    .resale-num {{ font-size: 1rem; font-weight: 800; color: {T['spec_hl']}; margin-top: 2px; }}
 
-    .stTabs [data-baseweb="tab-list"] {{ gap: 22px; border-bottom: 1px solid {T['border']}; margin-bottom: 12px; }}
-    .stTabs [data-baseweb="tab"] {{ font-size: 0.95rem; font-weight: 600; color: {T['muted']}; padding-bottom: 8px; }}
+    .stTabs [data-baseweb="tab-list"] {{ gap: 20px; border-bottom: 1px solid {T['border']}; margin-bottom: 8px; }}
+    .stTabs [data-baseweb="tab"] {{ font-size: 0.94rem; font-weight: 700; color: {T['muted']}; padding-bottom: 6px; }}
     .stTabs [aria-selected="true"] {{ color: {T['text']} !important; border-bottom: 2px solid {T['accent']} !important; }}
 
-    .matrix-wrap {{ overflow-x: auto; border: 1px solid {T['border']}; border-radius: { '0px' if T['radius']=='0px' else '10px' }; margin-top: 8px; background: {T['card_bg']}; }}
+    .matrix-wrap {{ overflow-x: auto; border: 1px solid {T['border']}; border-radius: { '0px' if T['radius']=='0px' else '10px' }; margin-top: 6px; background: {T['card_bg']}; }}
     table.sales-matrix {{ width: 100%; border-collapse: collapse; font-size: 0.82rem; text-align: center; }}
     table.sales-matrix th {{
         color: {T['text']}; border: 1px solid {T['border']};
-        padding: 6px 8px; font-weight: 700; white-space: nowrap;
+        padding: 5px 8px; font-weight: 700; white-space: nowrap;
     }}
     table.sales-matrix td {{
-        border: 1px solid {T['border']}; padding: 5px 8px; white-space: nowrap; height: 28px; color: {T['text']};
+        border: 1px solid {T['border']}; padding: 4px 8px; white-space: nowrap; height: 26px; color: {T['text']};
     }}
     table.sales-matrix td.floor-col {{
         background: {T['chip_bg']}; font-weight: 700; color: {T['text']};
@@ -305,13 +307,43 @@ st.markdown(f"""
     .price-2026 {{ color: {T['price_new']} !important; font-weight: 700; }}
     .price-old {{ color: {T['price_old']} !important; font-weight: 600; }}
 
-    .news-card {{
-        border: 1px solid {T['border']}; border-radius: { '0px' if T['radius']=='0px' else '12px' };
-        padding: 14px 18px; margin-bottom: 10px; background: {T['card_bg']};
+    /* 圖片同款：戶型成交結構與均價總覽表 */
+    .struct-card {{
+        background: #FFFFFF; border: 1.5px solid #1E293B; border-radius: 4px;
+        overflow: hidden; margin-top: 8px; color: #1E293B;
     }}
-    .news-title {{ font-size: 1rem; font-weight: 700; color: {T['text']}; text-decoration: none; }}
+    .struct-title {{
+        text-align: center; font-size: 1.05rem; font-weight: 800; color: #0F172A;
+        padding: 14px 12px; background: #FFFFFF; border-bottom: 1px solid #E2E8F0;
+    }}
+    table.struct-table {{ width: 100%; border-collapse: collapse; font-size: 0.9rem; text-align: center; }}
+    table.struct-table th {{
+        background: #F4F6F9; color: #334155; font-weight: 700; padding: 12px 10px;
+        border: 1px solid #E2E8F0; line-height: 1.35;
+    }}
+    table.struct-table td {{
+        padding: 12px 10px; border: 1px solid #E2E8F0; color: #0F172A; font-weight: 500;
+    }}
+    table.struct-table tr.total-row td {{
+        background: #F8FAFC; font-weight: 800; color: #0F172A; border-top: 1.5px solid #CBD5E1;
+    }}
+    .bar-track {{ width: 100%; display: flex; align-items: center; justify-content: flex-start; padding: 0 6px; }}
+    .bar-fill {{ height: 14px; background: #1D56E8; border-radius: 2px; min-width: 4px; }}
+
+    .insight-box {{
+        background: {T['chip_bg']}; border: 1px solid {T['border']}; border-left: 4px solid {T['accent']};
+        border-radius: 8px; padding: 14px 18px; margin-top: 8px;
+    }}
+    .insight-title {{ font-size: 0.96rem; font-weight: 800; color: {T['spec_title']}; margin-bottom: 6px; }}
+    .insight-ul {{ margin: 0 0 0 18px; padding: 0; font-size: 0.88rem; line-height: 1.72; color: {T['text']}; }}
+
+    .news-card {{
+        border: 1px solid {T['border']}; border-radius: { '0px' if T['radius']=='0px' else '10px' };
+        padding: 12px 16px; margin-bottom: 8px; background: {T['card_bg']};
+    }}
+    .news-title {{ font-size: 0.98rem; font-weight: 700; color: {T['text']}; text-decoration: none; }}
     .news-title:hover {{ color: {T['accent']}; }}
-    .news-meta {{ font-size: 0.78rem; color: {T['muted']}; margin-top: 4px; }}
+    .news-meta {{ font-size: 0.76rem; color: {T['muted']}; margin-top: 3px; }}
 </style>
 """, unsafe_allow_html=True)
 
@@ -319,6 +351,14 @@ GEMINI_API_KEY = st.secrets.get("GEMINI_API_KEY", "")
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 BLDG_PALETTE = ["#F3F1EC", "#EFE7DA", "#E9EDF0", "#F2E8E5", "#E8ECE6", "#ECE8F0"]
+
+ROOM_BG_COLORS = {
+    "1房": "#F2C6C6",
+    "2房": "#F9DEC9",
+    "3房": "#DCE8F7",
+    "4房": "#E2F0D9",
+    "5房": "#E8E0F2",
+}
 
 _FULL_TO_HALF = str.maketrans(
     "０１２３４５６７８９ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ－",
@@ -475,7 +515,7 @@ def build_unit_type_summary(case_df):
     if case_df.empty or "格局" not in case_df.columns:
         return pd.DataFrame()
     tmp = case_df.copy()
-    tmp["房型"] = tmp["格局"].astype(str).str.extract(r"(\d+房)")[0].fillna("其他/未標示")
+    tmp["房型"] = tmp["格局"].astype(str).str.extract(r"(\d+房)")[0].fillna("其他")
     tmp["純建坪"] = tmp["建坪"] - tmp.get("車位坪", 0)
     total_cnt = len(tmp)
     grp = (
@@ -486,13 +526,135 @@ def build_unit_type_summary(case_df):
             平均單價=("扣車位單價", "mean"),
             平均總價=("總價(萬)", "mean"),
         )
-        .sort_values("成交戶數", ascending=False)
     )
+    grp["_sort"] = grp["房型"].apply(lambda x: int(re.search(r"(\d+)", x).group(1)) if re.search(r"(\d+)", x) else 99)
+    grp = grp.sort_values("_sort").drop(columns=["_sort"])
     grp["佔比(%)"] = (grp["成交戶數"] / total_cnt * 100).round(1)
     grp["平均純建坪"] = grp["平均純建坪"].round(1)
-    grp["平均單價"] = grp["平均單價"].round(2)
+    grp["平均單價"] = grp["平均單價"].round(1)
     grp["平均總價"] = grp["平均總價"].round(0)
     return grp[["房型", "成交戶數", "佔比(%)", "平均純建坪", "平均單價", "平均總價"]]
+
+
+def render_unit_structure_html(case_df, unit_summary_df):
+    """產出圖片同款：戶型成交結構與均價總覽 HTML"""
+    if case_df.empty or unit_summary_df.empty:
+        return ""
+    total_cnt = len(case_df)
+    all_avg_u = case_df["扣車位單價"].mean()
+    all_avg_t = case_df["總價(萬)"].mean()
+    all_net_a = (case_df["建坪"] - case_df.get("車位坪", 0)).mean()
+    max_pct = max(float(unit_summary_df["佔比(%)"].max()), 1.0)
+
+    rows_html = []
+    for _, r in unit_summary_df.iterrows():
+        rm = str(r["房型"])
+        bg = ROOM_BG_COLORS.get(rm, "#EAECEF")
+        pct = float(r["佔比(%)"])
+        bar_w = min(max(pct / max_pct * 78.0, 4.0), 92.0)
+        rows_html.append(
+            f"<tr>"
+            f'<td style="background:{bg};font-weight:800;width:13%;">{rm}</td>'
+            f'<td style="width:20%;"><div class="bar-track"><div class="bar-fill" style="width:{bar_w:.1f}%;"></div></div></td>'
+            f'<td style="width:15%;">{r["平均單價"]:.1f} 萬/坪</td>'
+            f'<td style="width:15%;">{r["平均總價"]:,.0f} 萬</td>'
+            f'<td style="width:15%;">{r["平均純建坪"]:.1f} 坪</td>'
+            f'<td style="width:11%;">{int(r["成交戶數"])} 筆</td>'
+            f'<td style="width:11%;color:#475569;font-weight:700;">{pct:.1f}%</td>'
+            f"</tr>"
+        )
+
+    rows_html.append(
+        f'<tr class="total-row">'
+        f'<td colspan="2">全案合計 / 總平均</td>'
+        f"<td>{all_avg_u:.1f} 萬/坪</td>"
+        f"<td>{all_avg_t:,.0f} 萬</td>"
+        f"<td>{all_net_a:.1f} 坪</td>"
+        f"<td>{total_cnt} 筆</td>"
+        f"<td>100.0%</td>"
+        f"</tr>"
+    )
+
+    return (
+        '<div class="struct-card">'
+        '<div class="struct-title">戶型成交結構與均價總覽（平均單價不含車位｜平均總價含車位｜平均坪數扣車位）</div>'
+        '<table class="struct-table"><thead><tr>'
+        "<th>戶型分類</th>"
+        "<th>佔比進度條</th>"
+        "<th>平均單價<br>(不含車位)</th>"
+        "<th>平均總價<br>(含車位)</th>"
+        "<th>平均坪數<br>(扣車位)</th>"
+        "<th>成交筆數</th>"
+        "<th>成交佔比</th>"
+        "</tr></thead><tbody>"
+        + "".join(rows_html)
+        + "</tbody></table></div>"
+    )
+
+
+def analyze_sales_pacing(case_df, unit_summary_df):
+    """自動分析實登銷售節奏：什麼坪數先賣、主力戶型、單價梯度、樓層出貨順序"""
+    if case_df.empty or len(case_df) < 3:
+        return []
+    tmp = case_df.copy()
+    tmp["房型"] = tmp["格局"].astype(str).str.extract(r"(\d+房)")[0].fillna("其他")
+    tmp["純建坪"] = tmp["建坪"] - tmp.get("車位坪", 0)
+    tmp["樓層數"] = tmp["樓層"].apply(parse_floor_num)
+    tmp = tmp.sort_values("交易年月", ascending=True)
+
+    insights = []
+
+    # 1. 主力去化產品
+    if not unit_summary_df.empty:
+        top_row = unit_summary_df.sort_values("成交戶數", ascending=False).iloc[0]
+        insights.append(
+            f"<b>主力去化戶型</b>：以 <b>{top_row['房型']}</b>（均 {top_row['平均純建坪']:.1f} 坪、總價均 {top_row['平均總價']:,.0f} 萬）為主力，"
+            f"佔全案成交 <b>{top_row['佔比(%)']:.1f}%</b>（{int(top_row['成交戶數'])} 筆）。"
+        )
+
+    # 2. 首波先賣什麼坪數／房型（取前 30% 成交，至少 3 筆）
+    early_n = max(int(len(tmp) * 0.3), 3)
+    early_df = tmp.head(early_n)
+    late_df = tmp.tail(max(len(tmp) - early_n, 1))
+    early_ym_end = early_df["交易年月"].iloc[-1]
+    early_top_room = early_df["房型"].mode().iloc[0] if len(early_df["房型"].mode()) > 0 else "-"
+    early_room_pct = round((early_df["房型"] == early_top_room).mean() * 100, 1)
+    early_ping = early_df["純建坪"].mean()
+    late_ping = late_df["純建坪"].mean()
+    ping_trend = (
+        "先去化中小坪數、後期轉大坪數"
+        if early_ping + 1.5 < late_ping
+        else ("先去化較大坪數、後期轉中小坪數" if early_ping > late_ping + 1.5 else "前後期去化坪數結構平穩")
+    )
+    insights.append(
+        f"<b>首波先賣結構</b>：前 {early_n} 筆（至 {early_ym_end}）以 <b>{early_top_room}</b> 跑最快（佔首波 {early_room_pct}%），"
+        f"首波平均純建坪 <b>{early_ping:.1f} 坪</b> vs 後期 {late_ping:.1f} 坪，整體呈現「<b>{ping_trend}</b>」。"
+    )
+
+    # 3. 單價梯度（小坪數單價溢價）
+    if len(unit_summary_df) >= 2:
+        hi_u = unit_summary_df.sort_values("平均單價", ascending=False).iloc[0]
+        lo_u = unit_summary_df.sort_values("平均單價", ascending=True).iloc[0]
+        diff_u = hi_u["平均單價"] - lo_u["平均單價"]
+        if diff_u >= 1.0:
+            insights.append(
+                f"<b>單價梯度表現</b>：<b>{hi_u['房型']}</b> 單價最高（均 {hi_u['平均單價']:.1f} 萬/坪），"
+                f"較 <b>{lo_u['房型']}</b>（均 {lo_u['平均單價']:.1f} 萬/坪）高出 <b>{diff_u:.1f} 萬/坪</b>，符合低總價拉高單價的定價邏輯。"
+            )
+
+    # 4. 樓層出貨節奏
+    early_f = early_df[early_df["樓層數"] > 0]["樓層數"].mean()
+    late_f = late_df[late_df["樓層數"] > 0]["樓層數"].mean()
+    if pd.notna(early_f) and pd.notna(late_f):
+        if early_f + 1.2 < late_f:
+            f_desc = f"首波均成交 <b>{early_f:.1f}F</b>、後期推進至 <b>{late_f:.1f}F</b>，屬「<b>先低後高、逐步墊價</b>」控盤節奏。"
+        elif early_f > late_f + 1.2:
+            f_desc = f"首波均成交 <b>{early_f:.1f}F</b>、後期回落至 <b>{late_f:.1f}F</b>，屬「<b>先釋高樓創高價</b>」策略。"
+        else:
+            f_desc = f"首波（均 {early_f:.1f}F）與後期（均 {late_f:.1f}F）樓層分布均勻，採全樓層同步銷售。"
+        insights.append(f"<b>樓層控盤節奏</b>：{f_desc}")
+
+    return insights
 
 
 def calc_floor_premium(case_df):
@@ -1169,7 +1331,7 @@ def build_styled_excel(
         last_u_row = len(unit_summary_df) + 1
         ws_u.conditional_formatting.add(
             f"C2:C{last_u_row}",
-            DataBarRule(start_type="num", start_value=0, end_type="num", end_value=100, color="3B82F6", showValue=True),
+            DataBarRule(start_type="num", start_value=0, end_type="num", end_value=100, color="1D56E8", showValue=True),
         )
         for c_idx in range(1, len(u_cols) + 1):
             ws_u.column_dimensions[get_column_letter(c_idx)].width = 15
@@ -1468,8 +1630,8 @@ if "交易類型" not in df_raw.columns:
     df_raw = df_raw.copy()
     df_raw["交易類型"] = "預售"
 
-# --- 頂部列（先切預售 / 成屋，徹底分流不混在一起）---
-h_left, h_mid, h_right = st.columns([2.2, 2.0, 1.3])
+# --- 頂部緊湊控制列 ---
+h_left, h_mode, h_mid, h_right = st.columns([2.0, 1.0, 2.0, 1.1])
 with h_left:
     st.markdown(
         """
@@ -1480,13 +1642,15 @@ with h_left:
         """,
         unsafe_allow_html=True,
     )
+with h_mode:
+    deal_mode = st.radio(
+        "資料分流",
+        ["預售", "成屋"],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="deal_mode_radio",
+    )
 
-deal_mode = st.radio(
-    "資料分流（預售與成屋嚴格分開統計）",
-    ["預售", "成屋"],
-    horizontal=True,
-    key="deal_mode_radio",
-)
 df = df_raw[df_raw["交易類型"] == deal_mode].copy()
 
 if df.empty:
@@ -1537,7 +1701,7 @@ with h_mid:
 with h_right:
     dist_badge = "、".join(selected_dists) if selected_dists else "台北市 / 新北市"
     st.markdown(
-        f'<div style="text-align:right; padding-top:6px;"><span class="hero-tag">{deal_mode}｜{dist_badge}</span></div>',
+        f'<div style="text-align:right; padding-top:4px;"><span class="hero-tag">{deal_mode}｜{dist_badge}</span></div>',
         unsafe_allow_html=True,
     )
 
@@ -1592,17 +1756,46 @@ district = (
     else (case_all["行政區"].iloc[0] if "行政區" in case_all.columns and len(case_all) > 0 else "")
 )
 
+# 預先計算共用的規格、執照、稽核、去化率與戶型統計（供各分頁共用）
 unit_summary_df = build_unit_type_summary(case_df)
 fp_info = calc_floor_premium(case_df)
+pacing_insights = analyze_sales_pacing(case_df, unit_summary_df)
 
-tab1, tab2, tab3, tab4 = st.tabs(["戰情總覽", "交易明細", "地產新聞", "AI 報告輔助"])
+spec, max_tf = build_spec_from_moi(case_df, district, first_ym, latest_ym) if not is_area_view else ({}, 0)
+backup_spec = lookup_176351_spec(presale_backup_df, norm_selected_case, district) if not is_area_view else {}
+is_tpe = "台北" in district or "臺北" in district
+matched_lic, cand_df, match_status = (
+    match_license(
+        norm_selected_case,
+        district,
+        spec.get("基地位置", ""),
+        max_tf,
+        tpe_lic_df if is_tpe else ntpc_lic_df,
+        lic_map,
+    )
+    if not is_area_view
+    else (None, pd.DataFrame(), "area")
+)
+audit_df, audit_issues = (
+    run_data_audit(case_df, backup_spec, matched_lic, max_tf)
+    if not is_area_view
+    else (case_df.copy(), [])
+)
+resale_cache = load_json_cache(RESALE_CACHE_FILE)
+rc = resale_cache.get(norm_selected_case, {}) if not is_area_view else {}
+abs_info = (
+    calc_absorption_and_supply(case_df, backup_spec, rc, avg_monthly_sales)
+    if not is_area_view
+    else {}
+)
 
-audit_df = case_df.copy()
-audit_issues = []
-abs_info = {}
+tab1, tab_matrix, tab2, tab3, tab4 = st.tabs(
+    ["戰情總覽", "銷控表與銷售分析", "交易明細", "地產新聞", "AI 報告輔助"]
+)
 
+# === TAB 1：戰情總覽 ===
 with tab1:
-    row1_left, row1_right = st.columns([1.15, 0.85] if T["editorial"] else [1.05, 1.05], gap="medium")
+    row1_left, row1_right = st.columns([1.15, 0.85] if T["editorial"] else [1.05, 1.05], gap="small")
 
     with row1_left:
         st.markdown(
@@ -1636,7 +1829,7 @@ with tab1:
     with row1_right:
         with st.container(border=True):
             st.markdown(
-                f"**{deal_mode}月度成交趨勢與單價走勢**  \n<span style='font-size:0.78rem;color:{T['muted']};'>"
+                f"**{deal_mode}月度成交趨勢與單價走勢**  \n<span style='font-size:0.76rem;color:{T['muted']};'>"
                 f"{first_ym} – {latest_ym} 交易筆數與單價走勢</span>",
                 unsafe_allow_html=True,
             )
@@ -1669,7 +1862,7 @@ with tab1:
                 )
             )
             fig.update_layout(
-                height=210,
+                height=195,
                 plot_bgcolor=T["card_bg"],
                 paper_bgcolor=T["card_bg"],
                 showlegend=False,
@@ -1682,11 +1875,9 @@ with tab1:
                     showgrid=False,
                     tickfont=dict(size=10, color=T["line_color"]),
                 ),
-                margin=dict(l=20, r=20, t=10, b=20),
+                margin=dict(l=16, r=16, t=8, b=16),
             )
             st.plotly_chart(fig, use_container_width=True)
-
-    st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
 
     if is_area_view:
         with st.container(border=True):
@@ -1738,10 +1929,10 @@ with tab1:
                     tooltip=f"{r['建案名稱']}｜{r['平均單價']:.1f}萬/坪（{r['成交筆數']}戶）",
                     icon=folium.DivIcon(html=tag_html),
                 ).add_to(m)
-            st_folium(m, width=None, height=440, key=f"area_map_{deal_mode}", returned_objects=[])
+            st_folium(m, width=None, height=420, key=f"area_map_{deal_mode}", returned_objects=[])
             st.caption(f"已定位 {len(markers_data)} / {min(len(proj_stats), 60)} 個標的（未命中者將不標示）。")
 
-            with st.expander("⚔️ 多案競品 PK 矩陣（一次勾選 2～6 案並排比較）", expanded=False):
+            with st.expander("⚔️ 多案競品 PK 矩陣（一次勾選 2～6 案並排比較）", expanded=True):
                 pk_candidates = sorted(df["建案名稱"].dropna().unique().tolist())
                 pk_selected = st.multiselect(
                     "選擇要 PK 的建案",
@@ -1791,31 +1982,13 @@ with tab1:
                         pk_df["相對均價差(%)"] = 0.0
                     st.dataframe(pk_df, use_container_width=True, hide_index=True)
     else:
-        row2_left, row2_right = st.columns(
-            [1.15, 0.85] if T["editorial"] else [0.92, 1.28], gap="medium"
-        )
+        row2_left, row2_right = st.columns([1.05, 1.05], gap="small")
         with row2_left:
             with st.container(border=True):
-                spec, max_tf = build_spec_from_moi(case_df, district, first_ym, latest_ym)
-                backup_spec = lookup_176351_spec(presale_backup_df, norm_selected_case, district)
-                is_tpe = "台北" in district or "臺北" in district
-                matched_lic, cand_df, match_status = match_license(
-                    norm_selected_case,
-                    district,
-                    spec.get("基地位置", ""),
-                    max_tf,
-                    tpe_lic_df if is_tpe else ntpc_lic_df,
-                    lic_map,
-                )
-                audit_df, audit_issues = run_data_audit(case_df, backup_spec, matched_lic, max_tf)
                 if audit_issues:
                     st.warning("⚠️ 資料稽核提醒：\n- " + "\n- ".join(audit_issues))
                 else:
-                    st.caption("✅ 三向對帳通過：目前無車位異常、無極端離群值、樓層與戶數無衝突。")
-
-                resale_cache = load_json_cache(RESALE_CACHE_FILE)
-                rc = resale_cache.get(norm_selected_case, {})
-                abs_info = calc_absorption_and_supply(case_df, backup_spec, rc, avg_monthly_sales)
+                    st.caption("✅ 三向對帳通過：無車位異常、無極端離群值、樓層與戶數無衝突。")
 
                 if abs_info.get("total_units"):
                     st.info(
@@ -1927,63 +2100,6 @@ with tab1:
                 if backup_spec:
                     st.caption("✅ 已套用 176351 預售屋備查資料補齊。")
 
-                # --- 中古屋待售量（591 / 信義房屋 / 永慶房屋）---
-                st.markdown('<div class="spec-section-title">➢ 中古屋待售量（三大平台）</div>', unsafe_allow_html=True)
-                st.markdown(
-                    f"""
-                    <div class="resale-grid">
-                        <div class="resale-box">
-                            <div class="resale-brand">591 房屋</div>
-                            <div class="resale-num">{rc.get('591待售', '-')}</div>
-                        </div>
-                        <div class="resale-box">
-                            <div class="resale-brand">信義房屋</div>
-                            <div class="resale-num">{rc.get('信義待售', '-')}</div>
-                        </div>
-                        <div class="resale-box">
-                            <div class="resale-brand">永慶房屋</div>
-                            <div class="resale-num">{rc.get('永慶待售', '-')}</div>
-                        </div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                if abs_info.get("mos"):
-                    st.caption(
-                        f"⏱️ **中古轉售賣壓推估**：待售去化月數約 **{abs_info['mos']} 個月**（以單一平台最高 {abs_info['est_supply']} 戶推算）"
-                    )
-                if rc.get("查詢時間"):
-                    st.caption(f"更新時間：{rc['查詢時間']}｜{rc.get('備註', '')}")
-                if st.button("🔎 自動搜尋 591 / 信義 / 永慶 待售量", key=f"resale_{norm_selected_case}", use_container_width=True):
-                    with st.spinner("透過 Google 搜尋三大平台公開待售筆數..."):
-                        found_rc, err_rc = search_resale_listings(clean_case_query, district)
-                        if err_rc:
-                            st.warning(
-                                "Gemini API 免費額度已達上限（429），請稍後再試。"
-                                if "429" in err_rc or "RESOURCE_EXHAUSTED" in err_rc
-                                else f"搜尋失敗：{err_rc}"
-                            )
-                        elif found_rc:
-                            resale_cache[norm_selected_case] = found_rc
-                            save_json_cache(RESALE_CACHE_FILE, resale_cache)
-                            st.success("已更新三大平台待售量！")
-                            st.rerun()
-                q_enc = urllib.parse.quote(clean_case_query)
-                l1, l2, l3 = st.columns(3)
-                l1.link_button("591 查詢", f"https://www.google.com/search?q=site:591.com.tw+{q_enc}", use_container_width=True)
-                l2.link_button("信義查詢", f"https://www.google.com/search?q=site:sinyi.com.tw+{q_enc}", use_container_width=True)
-                l3.link_button("永慶查詢", f"https://www.google.com/search?q=site:yungching.com.tw+{q_enc}", use_container_width=True)
-
-                if matched_lic:
-                    if match_status == "locked":
-                        st.caption("✅ 執照已由本機對照表鎖定。")
-                    elif match_status in ["auto_exact", "auto_road"]:
-                        st.caption("✅ 執照已依路段／樓層自動比對並存入對照表。")
-                elif match_status == "no_data":
-                    st.caption("※ 尚未同步建照／使照快取，可按左側一鍵同步按鈕。")
-                elif match_status == "not_found":
-                    st.caption("※ 公開執照快取暫無同路段吻合紀錄（預售案可能尚未核發使照）。")
-
                 if match_status == "multi" and len(cand_df) > 1:
                     with st.expander("🏛️ 同路段有多筆執照，點選正確一筆永久鎖定"):
                         opts = {
@@ -2068,6 +2184,10 @@ with tab1:
                             save_json_cache(SPEC_OVERRIDE_FILE, spec_overrides)
                             st.success("已儲存！")
                             st.rerun()
+
+        with row2_right:
+            with st.container(border=True):
+                st.markdown('<div class="spec-section-title">➢ 基地位置與地籍分界</div>', unsafe_allow_html=True)
                 geo_map = load_json_cache(GEO_CACHE_FILE)
                 coord = geocode_address(
                     spec.get("基地位置", ""), district, geo_map, fallback_case_name=norm_selected_case
@@ -2093,8 +2213,7 @@ with tab1:
                         icon=folium.Icon(color="darkred", icon="home"),
                     ).add_to(mini_m)
                 folium.LayerControl().add_to(mini_m)
-                st.markdown('<div class="spec-section-title">➢ 基地位置與地籍分界</div>', unsafe_allow_html=True)
-                st_folium(mini_m, width=None, height=260, key=f"mini_map_{deal_mode}_{norm_selected_case}", returned_objects=[])
+                st_folium(mini_m, width=None, height=300, key=f"mini_map_{deal_mode}_{norm_selected_case}", returned_objects=[])
                 if not coord:
                     st.caption("※ 尚未取得此案精準座標，目前已顯示預設中心，可於下方手動修正。")
                 with st.expander("📍 手動修正此建案座標（貼上 Google Maps 經緯度）"):
@@ -2108,21 +2227,73 @@ with tab1:
                         save_json_cache(GEO_CACHE_FILE, geo_map)
                         st.success("已鎖定此建案座標！")
                         st.rerun()
+
+                st.markdown('<div class="spec-section-title">➢ 中古屋待售量（三大平台）</div>', unsafe_allow_html=True)
+                st.markdown(
+                    f"""
+                    <div class="resale-grid">
+                        <div class="resale-box">
+                            <div class="resale-brand">591 房屋</div>
+                            <div class="resale-num">{rc.get('591待售', '-')}</div>
+                        </div>
+                        <div class="resale-box">
+                            <div class="resale-brand">信義房屋</div>
+                            <div class="resale-num">{rc.get('信義待售', '-')}</div>
+                        </div>
+                        <div class="resale-box">
+                            <div class="resale-brand">永慶房屋</div>
+                            <div class="resale-num">{rc.get('永慶待售', '-')}</div>
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                if abs_info.get("mos"):
+                    st.caption(
+                        f"⏱️ **中古轉售賣壓推估**：待售去化月數約 **{abs_info['mos']} 個月**（以單一平台最高 {abs_info['est_supply']} 戶推算）"
+                    )
+                if rc.get("查詢時間"):
+                    st.caption(f"更新時間：{rc['查詢時間']}｜{rc.get('備註', '')}")
+                if st.button("🔎 自動搜尋 591 / 信義 / 永慶 待售量", key=f"resale_{norm_selected_case}", use_container_width=True):
+                    with st.spinner("透過 Google 搜尋三大平台公開待售筆數..."):
+                        found_rc, err_rc = search_resale_listings(clean_case_query, district)
+                        if err_rc:
+                            st.warning(
+                                "Gemini API 免費額度已達上限（429），請稍後再試。"
+                                if "429" in err_rc or "RESOURCE_EXHAUSTED" in err_rc
+                                else f"搜尋失敗：{err_rc}"
+                            )
+                        elif found_rc:
+                            resale_cache[norm_selected_case] = found_rc
+                            save_json_cache(RESALE_CACHE_FILE, resale_cache)
+                            st.success("已更新三大平台待售量！")
+                            st.rerun()
+                q_enc = urllib.parse.quote(clean_case_query)
+                l1, l2, l3 = st.columns(3)
+                l1.link_button("591 查詢", f"https://www.google.com/search?q=site:591.com.tw+{q_enc}", use_container_width=True)
+                l2.link_button("信義查詢", f"https://www.google.com/search?q=site:sinyi.com.tw+{q_enc}", use_container_width=True)
+                l3.link_button("永慶查詢", f"https://www.google.com/search?q=site:yungching.com.tw+{q_enc}", use_container_width=True)
                 st.link_button(
                     "🏛️ 台北市建管處執照存根查詢" if is_tpe else "🏛️ 開啟新北建物套繪圖台 (GeoViewer)",
                     "https://dba.gov.taipei/" if is_tpe else NTPC_GEOVIEWER_URL,
                     use_container_width=True,
                 )
 
-        with row2_right:
-            with st.container(border=True):
-                m_h, m_dl = st.columns([3.2, 1.3])
-                with m_h:
-                    st.markdown(
-                        f"**{deal_mode}樓層戶別銷控矩陣**  \n<span style='font-size:0.78rem;color:{T['price_new']};'>紅字：115年成交</span>"
-                        f"<span style='font-size:0.78rem;color:{T['muted']};'>｜黑字：114年成交｜已分棟上色</span>",
-                        unsafe_allow_html=True,
-                    )
+# === TAB 2：獨立「銷控表與銷售分析」分頁 ===
+with tab_matrix:
+    if is_area_view:
+        st.info("目前為「全區總覽」模式，下方先顯示全區戶型成交結構與銷售節奏分析；若要檢視單一建案樓層銷控矩陣，請於上方下拉選單選擇個別建案。")
+    elif n_filtered > 0:
+        with st.container(border=True):
+            m_h, m_mode, m_dl = st.columns([2.8, 1.8, 1.0])
+            with m_h:
+                st.markdown(
+                    f"**{selected_case}｜{deal_mode}樓層戶別銷控矩陣**  \n"
+                    f"<span style='font-size:0.78rem;color:{T['price_new']};'>紅字：115年成交</span>"
+                    f"<span style='font-size:0.78rem;color:{T['muted']};'>｜黑字：114年成交｜已分棟上色</span>",
+                    unsafe_allow_html=True,
+                )
+            with m_mode:
                 matrix_mode = st.radio(
                     "矩陣顯示數值",
                     ["扣車位單價（萬/坪）", "成交總價（萬）"],
@@ -2130,90 +2301,98 @@ with tab1:
                     label_visibility="collapsed",
                     key=f"matrix_mode_{deal_mode}_{norm_selected_case}",
                 )
-                if n_filtered > 0:
-                    pivot_src = case_df.copy()
-                    pivot_src["樓層數"] = pivot_src["樓層"].apply(parse_floor_num)
-                    pivot_src["橫軸戶別"] = (
-                        pivot_src["戶號"].astype(str).str.strip()
-                        if pivot_src["戶號"].astype(str).str.strip().replace("nan", "").ne("").any()
-                        else pivot_src.apply(
-                            lambda r: f"{str(r.get('格局','')).replace('0廳','')} ({r['建坪']:.0f}坪)"
-                            if pd.notna(r["建坪"])
-                            else "一般戶",
-                            axis=1,
-                        )
-                    )
-                    units = sorted(pivot_src["橫軸戶別"].dropna().unique().tolist(), key=natural_sort_key)
-                    bldg_groups = [get_building_group(u) for u in units]
-                    bldg_color_map = {
-                        b: BLDG_PALETTE[i % len(BLDG_PALETTE)] for i, b in enumerate(dict.fromkeys(bldg_groups))
-                    }
-                    max_f = int(pivot_src["樓層數"].max()) if pivot_src["樓層數"].max() > 0 else 15
-                    with m_dl:
-                        st.download_button(
-                            "📥 匯出同款 Excel",
-                            data=build_styled_excel(
-                                f"{selected_case}_{deal_mode}",
-                                pivot_src,
-                                units,
-                                bldg_groups,
-                                bldg_color_map,
-                                max_f,
-                                audit_df,
-                                audit_issues=audit_issues,
-                                unit_summary_df=unit_summary_df,
-                            ),
-                            file_name=f"{selected_case}_{deal_mode}_銷控表.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            use_container_width=True,
-                        )
-                    html = [
-                        '<div class="matrix-wrap"><table class="sales-matrix"><thead><tr>'
-                        f'<th style="background:transparent;border-right:2px solid {T["header_sep"]};">樓層＼戶別</th>'
-                    ]
-                    for idx, u in enumerate(units):
-                        sep = ' class="bldg-sep"' if (idx > 0 and bldg_groups[idx] != bldg_groups[idx - 1]) else ""
-                        html.append(
-                            f'<th{sep} style="background:{bldg_color_map[bldg_groups[idx]]};color:#1E293B;">{u}</th>'
-                        )
-                    html.append("</tr></thead><tbody>")
-                    for f in range(max_f, 0, -1):
-                        html.append(f'<tr><td class="floor-col">{f}F</td>')
-                        for idx, u in enumerate(units):
-                            sep = "bldg-sep" if (idx > 0 and bldg_groups[idx] != bldg_groups[idx - 1]) else ""
-                            sub = pivot_src[
-                                (pivot_src["樓層數"] == f) & (pivot_src["橫軸戶別"] == u)
-                            ].sort_values("交易年月", ascending=False)
-                            if len(sub) > 0:
-                                row = sub.iloc[0]
-                                ym = str(row["交易年月"])
-                                cls = "price-2026" if ("2026" in ym or "115" in ym) else "price-old"
-                                if matrix_mode == "成交總價（萬）":
-                                    cell_txt = f"{row['總價(萬)']:,.0f}萬"
-                                else:
-                                    cell_txt = f"{row['扣車位單價']:.2f}萬"
-                                html.append(f'<td class="{cls} {sep}">{cell_txt}</td>')
-                            else:
-                                html.append(f'<td class="{sep}"></td>')
-                        html.append("</tr>")
-                    html.append("</tbody></table></div>")
-                    st.markdown("".join(html), unsafe_allow_html=True)
+            pivot_src = case_df.copy()
+            pivot_src["樓層數"] = pivot_src["樓層"].apply(parse_floor_num)
+            pivot_src["橫軸戶別"] = (
+                pivot_src["戶號"].astype(str).str.strip()
+                if pivot_src["戶號"].astype(str).str.strip().replace("nan", "").ne("").any()
+                else pivot_src.apply(
+                    lambda r: f"{str(r.get('格局','')).replace('0廳','')} ({r['建坪']:.0f}坪)"
+                    if pd.notna(r["建坪"])
+                    else "一般戶",
+                    axis=1,
+                )
+            )
+            units = sorted(pivot_src["橫軸戶別"].dropna().unique().tolist(), key=natural_sort_key)
+            bldg_groups = [get_building_group(u) for u in units]
+            bldg_color_map = {
+                b: BLDG_PALETTE[i % len(BLDG_PALETTE)] for i, b in enumerate(dict.fromkeys(bldg_groups))
+            }
+            max_f = int(pivot_src["樓層數"].max()) if pivot_src["樓層數"].max() > 0 else 15
+            with m_dl:
+                st.download_button(
+                    "📥 匯出 Excel",
+                    data=build_styled_excel(
+                        f"{selected_case}_{deal_mode}",
+                        pivot_src,
+                        units,
+                        bldg_groups,
+                        bldg_color_map,
+                        max_f,
+                        audit_df,
+                        audit_issues=audit_issues,
+                        unit_summary_df=unit_summary_df,
+                    ),
+                    file_name=f"{selected_case}_{deal_mode}_銷控表.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                )
+            html = [
+                '<div class="matrix-wrap"><table class="sales-matrix"><thead><tr>'
+                f'<th style="background:transparent;border-right:2px solid {T["header_sep"]};">樓層＼戶別</th>'
+            ]
+            for idx, u in enumerate(units):
+                sep = ' class="bldg-sep"' if (idx > 0 and bldg_groups[idx] != bldg_groups[idx - 1]) else ""
+                html.append(
+                    f'<th{sep} style="background:{bldg_color_map[bldg_groups[idx]]};color:#1E293B;">{u}</th>'
+                )
+            html.append("</tr></thead><tbody>")
+            for f in range(max_f, 0, -1):
+                html.append(f'<tr><td class="floor-col">{f}F</td>')
+                for idx, u in enumerate(units):
+                    sep = "bldg-sep" if (idx > 0 and bldg_groups[idx] != bldg_groups[idx - 1]) else ""
+                    sub = pivot_src[
+                        (pivot_src["樓層數"] == f) & (pivot_src["橫軸戶別"] == u)
+                    ].sort_values("交易年月", ascending=False)
+                    if len(sub) > 0:
+                        row = sub.iloc[0]
+                        ym = str(row["交易年月"])
+                        cls = "price-2026" if ("2026" in ym or "115" in ym) else "price-old"
+                        cell_txt = f"{row['總價(萬)']:,.0f}萬" if matrix_mode == "成交總價（萬）" else f"{row['扣車位單價']:.2f}萬"
+                        html.append(f'<td class="{cls} {sep}">{cell_txt}</td>')
+                    else:
+                        html.append(f'<td class="{sep}"></td>')
+                html.append("</tr>")
+            html.append("</tbody></table></div>")
+            st.markdown("".join(html), unsafe_allow_html=True)
 
-                if fp_info:
-                    st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
-                    st.markdown(
-                        f"**樓層價差分析**：平均每升 1 層 `{fp_info['slope']:+.2f} 萬/坪`｜"
-                        f"高樓層均 `{fp_info['high_avg']} 萬` vs 低樓層均 `{fp_info['low_avg']} 萬`（價差 `{fp_info['spread_pct']:+.1f}%`）"
-                    )
+            if fp_info:
+                st.caption(
+                    f"📐 **樓層價差分析**：平均每升 1 層 `{fp_info['slope']:+.2f} 萬/坪`｜"
+                    f"高樓層均 `{fp_info['high_avg']} 萬` vs 低樓層均 `{fp_info['low_avg']} 萬`（價差 `{fp_info['spread_pct']:+.1f}%`）"
+                )
 
-                if not unit_summary_df.empty:
-                    st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
-                    st.markdown("**戶型佔比總覽**")
-                    st.dataframe(unit_summary_df, use_container_width=True, hide_index=True)
+    # 圖片同款：戶型成交結構與均價總覽
+    struct_html = render_unit_structure_html(case_df, unit_summary_df)
+    if struct_html:
+        st.markdown(struct_html, unsafe_allow_html=True)
 
+    # 自動銷售節奏與去化洞察
+    if pacing_insights:
+        st.markdown(
+            '<div class="insight-box">'
+            '<div class="insight-title">📊 銷售節奏與去化洞察（依實價登錄時間序自動分析）</div>'
+            '<ul class="insight-ul">'
+            + "".join(f"<li>{line}</li>" for line in pacing_insights)
+            + "</ul></div>",
+            unsafe_allow_html=True,
+        )
+
+# === TAB 3：交易明細 ===
 with tab2:
     st.dataframe(audit_df, use_container_width=True, hide_index=True)
 
+# === TAB 4：地產新聞 ===
 with tab3:
     st.markdown("#### 地產與國際宏觀房市新聞")
     case_search_label = (
@@ -2261,6 +2440,7 @@ with tab3:
             use_container_width=True,
         )
 
+# === TAB 5：AI 報告輔助 ===
 with tab4:
     st.markdown("##### 📋 一鍵複製簡報分段文案")
     copy_text = build_presentation_copy(
@@ -2276,9 +2456,7 @@ with tab4:
             try:
                 res = client.models.generate_content(
                     model="gemini-3.5-flash-lite",
-                    contents=(
-                        f"請用150字內、精煉沉穩的語氣總結以下數據：\n{copy_text}"
-                    ),
+                    contents=f"請用150字內、精煉沉穩的語氣總結以下數據：\n{copy_text}",
                 )
                 st.success(res.text)
             except Exception as e:
