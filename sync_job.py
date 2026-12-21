@@ -52,6 +52,28 @@ def sb_headers(prefer: str = ""):
     return h
 
 
+def verify_supabase_count():
+    if not SUPABASE_KEY:
+        print("   ⚠️ 缺少 SUPABASE_KEY，無法回查筆數")
+        return
+    try:
+        r = requests.get(
+            f"{SUPABASE_REST_URL}/projects",
+            params={"select": "case_key", "limit": "5"},
+            headers=sb_headers("count=exact"),
+            timeout=20,
+        )
+        print(f"   回查狀態: HTTP {r.status_code}")
+        print(f"   Content-Range: {r.headers.get('Content-Range', '無')}")
+        if r.status_code == 200:
+            sample = [row.get("case_key") for row in r.json()]
+            print(f"   抽樣案名: {sample}")
+        else:
+            print(f"   回查失敗訊息: {r.text[:250]}")
+    except Exception as e:
+        print(f"   回查例外: {e}")
+
+
 def fetch_locked_keys() -> set:
     if not SUPABASE_KEY:
         return set()
@@ -150,6 +172,7 @@ def upsert_projects_batch(rows: list):
 
 
 def main():
+    print(f"目標 Supabase: {SUPABASE_REST_URL}")
     print("1. 讀取已鎖定的建案清單...")
     locked_keys = fetch_locked_keys()
     print(f"   已鎖定 {len(locked_keys)} 案（將跳過不覆蓋）")
@@ -194,6 +217,9 @@ def main():
 
     print(f"3. 準備寫入 {len(by_key)} 筆雙北預售屋備查資料至 Supabase...")
     upsert_projects_batch(list(by_key.values()))
+
+    print("4. 回查 Supabase projects 確認是否入庫...")
+    verify_supabase_count()
 
 
 if __name__ == "__main__":
