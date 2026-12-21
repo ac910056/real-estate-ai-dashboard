@@ -639,14 +639,15 @@ def _set_cell_bg(cell, hex_color):
 def _style_cell(
     cell,
     text,
-    size=9,
+    size=10,
     bold=False,
     color="1E293B",
     bg=None,
     align=None,
     font_name="Microsoft JhengHei",
-    pad_lr=0.04,
-    pad_tb=0.02,
+    pad_lr=0.05,
+    pad_tb=0.03,
+    line_spacing=1.22,
 ):
     cell.text = ""
     cell.vertical_anchor = MSO_ANCHOR.MIDDLE
@@ -661,11 +662,11 @@ def _style_cell(
         p.alignment = align if align is not None else PP_ALIGN.CENTER
         p.space_before = Pt(0)
         p.space_after = Pt(0)
-        p.line_spacing = 1.15
+        p.line_spacing = line_spacing
         r = p.add_run()
         r.text = line
         r.font.name = font_name
-        r.font.size = Pt(size if idx == 0 else max(size - 0.8, 6))
+        r.font.size = Pt(size if idx == 0 else max(size - 1.0, 7.5))
         r.font.bold = bold if idx == 0 else False
         r.font.color.rgb = RGBColor.from_string(
             (color if idx == 0 else "475569").lstrip("#")
@@ -745,43 +746,44 @@ def export_3slide_pptx(
 
     def add_header(slide, title_text, right_sub="MARKET OVERVIEW"):
         paint_bg(slide, "FFFFFF")
-        _add_rect_bar(slide, Inches(0.50), Inches(0.28), Inches(0.06), Inches(0.40), "B89758")
+        _add_rect_bar(slide, Inches(0.50), Inches(0.27), Inches(0.06), Inches(0.42), "B89758")
 
-        bar = slide.shapes.add_textbox(Inches(0.66), Inches(0.22), Inches(8.40), Inches(0.50))
-        bar.text_frame.margin_left = Inches(0)
-        bar.text_frame.margin_top = Inches(0)
-        p = bar.text_frame.paragraphs[0]
+        bar = slide.shapes.add_textbox(Inches(0.68), Inches(0.20), Inches(8.60), Inches(0.54))
+        tf = bar.text_frame
+        tf.word_wrap = True
+        tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+        tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = Inches(0)
+        p = tf.paragraphs[0]
         r = p.add_run()
         r.text = title_text
         r.font.name = "Microsoft JhengHei"
-        r.font.size = Pt(24)
+        r.font.size = Pt(25)
         r.font.bold = True
         r.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
 
-        sub = slide.shapes.add_textbox(Inches(9.40), Inches(0.35), Inches(3.43), Inches(0.34))
-        sub.text_frame.margin_right = Inches(0)
-        sub.text_frame.margin_top = Inches(0)
-        sp = sub.text_frame.paragraphs[0]
+        sub = slide.shapes.add_textbox(Inches(9.40), Inches(0.24), Inches(3.43), Inches(0.46))
+        stf = sub.text_frame
+        stf.vertical_anchor = MSO_ANCHOR.MIDDLE
+        stf.margin_left = stf.margin_right = stf.margin_top = stf.margin_bottom = Inches(0)
+        sp = stf.paragraphs[0]
         sp.alignment = PP_ALIGN.RIGHT
         sr = sp.add_run()
         sr.text = right_sub
         sr.font.name = "Arial"
-        sr.font.size = Pt(10.5)
+        sr.font.size = Pt(11.5)
         sr.font.bold = True
         sr.font.color.rgb = RGBColor(0xB8, 0x97, 0x58)
 
-        _add_rect_bar(slide, Inches(0.50), Inches(0.80), Inches(12.33), Inches(0.012), "E2E8F0")
+        _add_rect_bar(slide, Inches(0.50), Inches(0.79), Inches(12.33), Inches(0.014), "E2E8F0")
 
     # ==========================================================
-    # 第 1 頁：純白極簡｜左欄大透視圖(78%)＋扁長地圖(18%)｜右欄2欄式對齊規格表＋個案特色
+    # 第 1 頁：左圖右表（放大字級、動態列高、嚴格上下左右對齊）
     # ==========================================================
     s1 = prs.slides.add_slide(blank)
     add_header(s1, case_name)
 
-    img_x = Inches(0.50)
-    img_w = Inches(5.90)
-
-    persp_y, persp_h = Inches(1.00), Inches(4.65)
+    img_x, img_w = Inches(0.50), Inches(5.85)
+    persp_y, persp_h = Inches(0.98), Inches(4.62)
     _add_rect_bar(s1, img_x, persp_y, img_w, persp_h, "FFFFFF", line_hex="E2E8F0")
     if perspective_path and os.path.exists(perspective_path):
         s1.shapes.add_picture(
@@ -792,15 +794,18 @@ def export_3slide_pptx(
             height=persp_h - Inches(0.08),
         )
     else:
-        ph = s1.shapes.add_textbox(img_x, Inches(3.10), img_w, Inches(0.45))
-        pp = ph.text_frame.paragraphs[0]
+        ph = s1.shapes.add_textbox(img_x, persp_y, img_w, persp_h)
+        phtf = ph.text_frame
+        phtf.vertical_anchor = MSO_ANCHOR.MIDDLE
+        pp = phtf.paragraphs[0]
         pp.alignment = PP_ALIGN.CENTER
-        pp.text = "［3D 外觀透視圖待插入］"
-        pp.font.name = "Microsoft JhengHei"
-        pp.font.size = Pt(11.5)
-        pp.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
+        pr = pp.add_run()
+        pr.text = "［3D 外觀透視圖待插入］"
+        pr.font.name = "Microsoft JhengHei"
+        pr.font.size = Pt(13)
+        pr.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
 
-    map_y, map_h = Inches(5.80), Inches(1.30)
+    map_y, map_h = Inches(5.76), Inches(1.38)
     _add_rect_bar(s1, img_x, map_y, img_w, map_h, "FFFFFF", line_hex="E2E8F0")
     if map_path and os.path.exists(map_path):
         s1.shapes.add_picture(
@@ -811,119 +816,107 @@ def export_3slide_pptx(
             height=map_h - Inches(0.08),
         )
     else:
-        ph2 = s1.shapes.add_textbox(img_x, Inches(6.28), img_w, Inches(0.40))
-        pp2 = ph2.text_frame.paragraphs[0]
+        ph2 = s1.shapes.add_textbox(img_x, map_y, img_w, map_h)
+        phtf2 = ph2.text_frame
+        phtf2.vertical_anchor = MSO_ANCHOR.MIDDLE
+        pp2 = phtf2.paragraphs[0]
         pp2.alignment = PP_ALIGN.CENTER
-        pp2.text = "［基地小地圖待插入］"
-        pp2.font.name = "Microsoft JhengHei"
-        pp2.font.size = Pt(10)
-        pp2.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
+        pr2 = pp2.add_run()
+        pr2.text = "［基地小地圖待插入］"
+        pr2.font.name = "Microsoft JhengHei"
+        pr2.font.size = Pt(11.5)
+        pr2.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
 
-    text_x = Inches(6.78)
-    text_w = Inches(6.05)
-
-    p_hdr = s1.shapes.add_textbox(text_x, Inches(0.96), text_w, Inches(0.32))
+    text_x, text_w = Inches(6.62), Inches(6.21)
+    p_hdr = s1.shapes.add_textbox(text_x, Inches(0.95), text_w, Inches(0.34))
     ph_p = p_hdr.text_frame.paragraphs[0]
+    ph_p.alignment = PP_ALIGN.LEFT
     rh_cn = ph_p.add_run()
     rh_cn.text = "基本資料  "
     rh_cn.font.name = "Microsoft JhengHei"
-    rh_cn.font.size = Pt(12.5)
+    rh_cn.font.size = Pt(14)
     rh_cn.font.bold = True
     rh_cn.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
     rh_en = ph_p.add_run()
     rh_en.text = "PROJECT SPECS"
     rh_en.font.name = "Arial"
-    rh_en.font.size = Pt(9)
+    rh_en.font.size = Pt(9.5)
     rh_en.font.bold = True
     rh_en.font.color.rgb = RGBColor(0xB8, 0x97, 0x58)
 
     hl_keys = ("投資興建", "基地面積", "樓層規劃", "棟戶規劃", "坪數規劃", "成交價格", "推案時間")
     n_specs = max(len(spec_lines), 1)
+    spec_tbl_top = Inches(1.33)
     spec_tbl_h = Inches(4.42)
-    spec_tbl = s1.shapes.add_table(n_specs, 2, text_x, Inches(1.34), text_w, spec_tbl_h).table
-    spec_tbl.columns[0].width = Inches(1.38)
-    spec_tbl.columns[1].width = Inches(4.67)
+    spec_tbl = s1.shapes.add_table(n_specs, 2, text_x, spec_tbl_top, text_w, spec_tbl_h).table
+    spec_tbl.columns[0].width = Inches(1.45)
+    spec_tbl.columns[1].width = Inches(4.76)
 
+    weights = []
+    for line in spec_lines:
+        v_part = line.split("：", 1)[1].strip() if "：" in line else line
+        weights.append(1.65 if len(v_part) > 34 else (1.25 if len(v_part) > 22 else 1.0))
+    w_sum = sum(weights) or 1.0
     for idx_l, line in enumerate(spec_lines):
-        if "：" in line:
-            k_part, v_part = line.split("：", 1)
-        else:
-            k_part, v_part = line, ""
+        k_part, v_part = line.split("：", 1) if "：" in line else (line, "")
         is_hl = any(k_part.startswith(k) for k in hl_keys)
+        spec_tbl.rows[idx_l].height = Inches(4.42 * (weights[idx_l] / w_sum))
 
-        c_k = spec_tbl.cell(idx_l, 0)
-        c_v = spec_tbl.cell(idx_l, 1)
-        _style_cell(
-            c_k,
-            k_part.strip(),
-            size=9.3,
-            bold=True,
-            color="475569",
-            bg="FFFFFF",
-            align=PP_ALIGN.LEFT,
-            pad_lr=0.04,
-            pad_tb=0.02,
-        )
-        _style_cell(
-            c_v,
-            v_part.strip(),
-            size=9.4,
-            bold=is_hl,
-            color="B45309" if is_hl else "0F172A",
-            bg="FFFFFF",
-            align=PP_ALIGN.LEFT,
-            pad_lr=0.06,
-            pad_tb=0.02,
-        )
+        c_k, c_v = spec_tbl.cell(idx_l, 0), spec_tbl.cell(idx_l, 1)
+        _style_cell(c_k, k_part.strip(), size=10.5, bold=True, color="475569", bg="FFFFFF", align=PP_ALIGN.LEFT, pad_lr=0.05, pad_tb=0.02, line_spacing=1.25)
+        _style_cell(c_v, v_part.strip(), size=10.5, bold=is_hl, color="B45309" if is_hl else "0F172A", bg="FFFFFF", align=PP_ALIGN.LEFT, pad_lr=0.06, pad_tb=0.02, line_spacing=1.25)
         top_b = "1E3A5F" if idx_l == 0 else None
         bot_b = "CBD5E1" if idx_l == len(spec_lines) - 1 else "EFECE4"
-        _set_cell_borders(c_k, top=top_b, bottom=bot_b, left=None, right=None)
-        _set_cell_borders(c_v, top=top_b, bottom=bot_b, left=None, right=None)
+        _set_cell_borders(c_k, top=top_b, bottom=bot_b)
+        _set_cell_borders(c_v, top=top_b, bottom=bot_b)
 
-    feat_box = s1.shapes.add_textbox(text_x, Inches(5.92), text_w, Inches(1.20))
+    feat_box = s1.shapes.add_textbox(text_x, Inches(5.88), text_w, Inches(1.26))
     ftf = feat_box.text_frame
     ftf.word_wrap = True
-    ftf.margin_left = Inches(0.02)
-    ftf.margin_top = Inches(0)
+    ftf.margin_left = ftf.margin_right = ftf.margin_top = ftf.margin_bottom = Inches(0)
     fp = ftf.paragraphs[0]
     fp.space_after = Pt(5)
     rf_cn = fp.add_run()
     rf_cn.text = "個案特色  "
     rf_cn.font.name = "Microsoft JhengHei"
-    rf_cn.font.size = Pt(12)
+    rf_cn.font.size = Pt(13.5)
     rf_cn.font.bold = True
     rf_cn.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
     rf_en = fp.add_run()
     rf_en.text = "HIGHLIGHTS"
     rf_en.font.name = "Arial"
-    rf_en.font.size = Pt(9)
+    rf_en.font.size = Pt(9.5)
     rf_en.font.bold = True
     rf_en.font.color.rgb = RGBColor(0xB8, 0x97, 0x58)
 
     for line in (features_text or "待補齊").splitlines():
         if line.strip():
             p = ftf.add_paragraph()
-            p.line_spacing = 1.38
+            p.line_spacing = 1.40
             p.space_after = Pt(3)
             r = p.add_run()
             r.text = f"•  {line.strip()}"
             r.font.name = "Microsoft JhengHei"
-            r.font.size = Pt(9.5)
+            r.font.size = Pt(10.5)
             r.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
 
     # ==========================================================
-    # 第 2 頁：原生可編輯 PowerPoint 銷控表（與 Excel 同源，可自由改字改價）
+    # 第 2 頁：原生可編輯銷控表（放大字級、嚴格置中對齊）
     # ==========================================================
     s2 = prs.slides.add_slide(blank)
     add_header(s2, case_name)
 
-    _add_rect_bar(s2, Inches(0.50), Inches(0.94), Inches(12.33), Inches(0.42), "1E3A5F")
-    kpi_bar = s2.shapes.add_textbox(Inches(0.68), Inches(1.01), Inches(11.97), Inches(0.30))
-    kp = kpi_bar.text_frame.paragraphs[0]
+    _add_rect_bar(s2, Inches(0.50), Inches(0.92), Inches(12.33), Inches(0.44), "1E3A5F")
+    kpi_bar = s2.shapes.add_textbox(Inches(0.68), Inches(0.92), Inches(11.97), Inches(0.44))
+    ktf = kpi_bar.text_frame
+    ktf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    ktf.margin_left = ktf.margin_right = ktf.margin_top = ktf.margin_bottom = Inches(0)
+    kp = ktf.paragraphs[0]
+    kp.alignment = PP_ALIGN.LEFT
     kr = kp.add_run()
     kr.text = f"{latest_roc_yr}年實價登錄    |    成交戶數：{total_cnt} 戶    |    扣車位成交均價：{avg_unit:.1f} 萬/坪"
     kr.font.name = "Microsoft JhengHei"
-    kr.font.size = Pt(11)
+    kr.font.size = Pt(12.5)
     kr.font.bold = True
     kr.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
 
@@ -935,34 +928,25 @@ def export_3slide_pptx(
         n_rows = 1 + (1 if has_area else 0) + (1 if has_range else 0) + len(matrix_df)
 
         if n_cols <= 12:
-            f_hdr, f_body = 8.0, 7.6
+            f_hdr, f_body = 9.0, 8.8
         elif n_cols <= 18:
-            f_hdr, f_body = 6.8, 6.4
+            f_hdr, f_body = 7.8, 7.6
         elif n_cols <= 24:
-            f_hdr, f_body = 5.8, 5.5
+            f_hdr, f_body = 6.8, 6.6
         else:
-            f_hdr, f_body = 5.2, 5.0
+            f_hdr, f_body = 6.0, 5.8
 
-        tbl_left, tbl_top = Inches(0.35), Inches(1.48)
-        tbl_w, tbl_h = Inches(12.63), Inches(5.48)
+        tbl_left, tbl_top = Inches(0.35), Inches(1.44)
+        tbl_w, tbl_h = Inches(12.63), Inches(5.54)
         tbl = s2.shapes.add_table(n_rows, n_cols, tbl_left, tbl_top, tbl_w, tbl_h).table
 
-        floor_w = 0.85
+        floor_w = 0.90
         unit_w = (12.63 - floor_w) / max(len(unit_cols), 1)
         tbl.columns[0].width = Inches(floor_w)
         for ci in range(1, n_cols):
             tbl.columns[ci].width = Inches(unit_w)
 
-        _style_cell(
-            tbl.cell(0, 0),
-            "樓層＼戶別",
-            size=f_hdr,
-            bold=True,
-            color="0F172A",
-            bg="F4F5F7",
-            pad_lr=0.02,
-            pad_tb=0.02,
-        )
+        _style_cell(tbl.cell(0, 0), "樓層＼戶別", size=f_hdr, bold=True, color="0F172A", bg="F4F5F7", pad_lr=0.02, pad_tb=0.02)
         _set_cell_borders(tbl.cell(0, 0), top="CBD5E1", bottom="CBD5E1", left="CBD5E1", right="CBD5E1")
         for ci, u in enumerate(unit_cols, start=1):
             c = tbl.cell(0, ci)
@@ -971,106 +955,67 @@ def export_3slide_pptx(
 
         cur_r = 1
         if has_area:
-            _style_cell(
-                tbl.cell(cur_r, 0),
-                "平均建坪",
-                size=f_body,
-                bold=True,
-                color="475569",
-                bg="F8FAFC",
-                pad_lr=0.02,
-                pad_tb=0.015,
-            )
+            _style_cell(tbl.cell(cur_r, 0), "平均建坪", size=f_body, bold=True, color="475569", bg="F8FAFC", pad_lr=0.02, pad_tb=0.015)
             _set_cell_borders(tbl.cell(cur_r, 0), top="E2E8F0", bottom="E2E8F0", left="CBD5E1", right="CBD5E1")
             for ci, u in enumerate(unit_cols, start=1):
                 c = tbl.cell(cur_r, ci)
-                _style_cell(
-                    c,
-                    str(unit_area_row.get(u, "-")),
-                    size=f_body,
-                    color="64748B",
-                    bg="FFFFFF",
-                    pad_lr=0.015,
-                    pad_tb=0.015,
-                )
+                _style_cell(c, str(unit_area_row.get(u, "-")), size=f_body, color="64748B", bg="FFFFFF", pad_lr=0.015, pad_tb=0.015)
                 _set_cell_borders(c, top="E2E8F0", bottom="E2E8F0", left="E2E8F0", right="E2E8F0")
             cur_r += 1
 
         if has_range:
-            _style_cell(
-                tbl.cell(cur_r, 0),
-                "總價區間",
-                size=f_body,
-                bold=True,
-                color="334155",
-                bg="F4F5F7",
-                pad_lr=0.02,
-                pad_tb=0.015,
-            )
+            _style_cell(tbl.cell(cur_r, 0), "總價區間", size=f_body, bold=True, color="334155", bg="F4F5F7", pad_lr=0.02, pad_tb=0.015)
             _set_cell_borders(tbl.cell(cur_r, 0), top="E2E8F0", bottom="CBD5E1", left="CBD5E1", right="CBD5E1")
             for ci, u in enumerate(unit_cols, start=1):
                 c = tbl.cell(cur_r, ci)
-                _style_cell(
-                    c,
-                    str(price_range_row.get(u, "-")),
-                    size=max(f_body - 0.5, 4.8),
-                    color="475569",
-                    bg="FAFBFD",
-                    pad_lr=0.01,
-                    pad_tb=0.015,
-                )
+                _style_cell(c, str(price_range_row.get(u, "-")), size=max(f_body - 0.6, 5.5), color="475569", bg="FAFBFD", pad_lr=0.01, pad_tb=0.015)
                 _set_cell_borders(c, top="E2E8F0", bottom="CBD5E1", left="E2E8F0", right="E2E8F0")
             cur_r += 1
 
         for r_idx, (idx_val, row_vals) in enumerate(matrix_df.iterrows()):
             zebra_bg = "FFFFFF" if r_idx % 2 == 0 else "FCFCFD"
-            is_last_r = r_idx == len(matrix_df) - 1
-            bot_c = "CBD5E1" if is_last_r else "E2E8F0"
-
+            bot_c = "CBD5E1" if r_idx == len(matrix_df) - 1 else "E2E8F0"
             cf = tbl.cell(cur_r, 0)
             _style_cell(cf, str(idx_val), size=f_body, bold=True, color="1E293B", bg="F8FAFC", pad_lr=0.02, pad_tb=0.01)
             _set_cell_borders(cf, top="E2E8F0", bottom=bot_c, left="CBD5E1", right="CBD5E1")
-
             for ci, v in enumerate(row_vals, start=1):
                 raw = "" if pd.isna(v) else str(v)
                 is_new = raw.startswith("115*") or raw.startswith("2026*")
                 clean_txt = raw.replace("115*", "").replace("2026*", "")
                 cc = tbl.cell(cur_r, ci)
-                _style_cell(
-                    cc,
-                    clean_txt,
-                    size=f_body,
-                    bold=bool(is_new and clean_txt),
-                    color="B91C1C" if is_new else "1E293B",
-                    bg=zebra_bg,
-                    pad_lr=0.01,
-                    pad_tb=0.01,
-                )
+                _style_cell(cc, clean_txt, size=f_body, bold=bool(is_new and clean_txt), color="B91C1C" if is_new else "1E293B", bg=zebra_bg, pad_lr=0.01, pad_tb=0.01)
                 _set_cell_borders(cc, top="E2E8F0", bottom=bot_c, left="E2E8F0", right="E2E8F0")
             cur_r += 1
 
-    cap_box = s2.shapes.add_textbox(Inches(0.35), Inches(7.04), Inches(8.00), Inches(0.28))
-    cp = cap_box.text_frame.paragraphs[0]
+    cap_box = s2.shapes.add_textbox(Inches(0.35), Inches(7.04), Inches(12.63), Inches(0.30))
+    ctf = cap_box.text_frame
+    ctf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    ctf.margin_left = ctf.margin_right = ctf.margin_top = ctf.margin_bottom = Inches(0)
+    cp = ctf.paragraphs[0]
+    cp.alignment = PP_ALIGN.LEFT
     cr = cp.add_run()
     cr.text = "紅字：115年成交 ／ 黑字：114年成交（原生表格，可直接於 PowerPoint 點選修改）"
     cr.font.name = "Microsoft JhengHei"
-    cr.font.size = Pt(8.5)
+    cr.font.size = Pt(9.5)
     cr.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
 
     # ==========================================================
-    # 第 3 頁：純白極簡戶型結構表＋左下分期分析＋右下銷售洞察
+    # 第 3 頁：結構表＋左下 2×2 分期卡＋右下洞察（放大字級、對齊）
     # ==========================================================
     s3 = prs.slides.add_slide(blank)
     add_header(s3, case_name)
 
     if struct_df is not None and not struct_df.empty:
-        sub_title = s3.shapes.add_textbox(Inches(0.50), Inches(0.92), Inches(12.33), Inches(0.32))
-        sp = sub_title.text_frame.paragraphs[0]
+        sub_title = s3.shapes.add_textbox(Inches(0.50), Inches(0.90), Inches(12.33), Inches(0.34))
+        stf3 = sub_title.text_frame
+        stf3.vertical_anchor = MSO_ANCHOR.MIDDLE
+        stf3.margin_left = stf3.margin_right = stf3.margin_top = stf3.margin_bottom = Inches(0)
+        sp = stf3.paragraphs[0]
         sp.alignment = PP_ALIGN.LEFT
         sr = sp.add_run()
         sr.text = "戶型成交結構與均價總覽（單價不含車位｜總價含車位｜坪數扣車位）"
         sr.font.name = "Microsoft JhengHei"
-        sr.font.size = Pt(11.5)
+        sr.font.size = Pt(12.5)
         sr.font.bold = True
         sr.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
 
@@ -1078,7 +1023,7 @@ def export_3slide_pptx(
         has_total = case_df is not None and not case_df.empty
         tbl_rows = n_data_rows + 1 + (1 if has_total else 0)
         tbl_left, tbl_top = Inches(0.50), Inches(1.26)
-        tbl_w, row_h = Inches(12.33), Inches(0.41)
+        tbl_w, row_h = Inches(12.33), Inches(0.42)
         tbl_s = s3.shapes.add_table(tbl_rows, 7, tbl_left, tbl_top, tbl_w, row_h * tbl_rows).table
 
         col_widths = [1.55, 2.50, 1.90, 1.90, 1.80, 1.34, 1.34]
@@ -1087,8 +1032,8 @@ def export_3slide_pptx(
 
         headers = ["戶型分類", "佔比進度條", "平均單價\n(不含車位)", "平均總價\n(含車位)", "平均坪數\n(扣車位)", "成交筆數", "成交佔比"]
         for c_i, h_txt in enumerate(headers):
-            _style_cell(tbl_s.cell(0, c_i), h_txt, size=9.2, bold=True, color="334155", bg="F8FAFC", pad_tb=0.03)
-            _set_cell_borders(tbl_s.cell(0, c_i), top="CBD5E1", bottom="CBD5E1", left=None, right=None)
+            _style_cell(tbl_s.cell(0, c_i), h_txt, size=10.0, bold=True, color="334155", bg="F8FAFC", pad_tb=0.03)
+            _set_cell_borders(tbl_s.cell(0, c_i), top="CBD5E1", bottom="CBD5E1")
 
         max_pct = max(float(struct_df["佔比(%)"].max()), 1.0)
         bar_col_x = tbl_left + Inches(col_widths[0] + 0.16)
@@ -1108,13 +1053,13 @@ def export_3slide_pptx(
                 (f"{pct:.1f}%", True, "1E3A5F"),
             ]
             for ci, (txt, bld, clr) in enumerate(vals):
-                _style_cell(tbl_s.cell(r_i, ci), txt, size=9.6, bold=bld, color=clr, bg=row_bg, pad_tb=0.02)
-                _set_cell_borders(tbl_s.cell(r_i, ci), top=None, bottom="E2E8F0", left=None, right=None)
+                _style_cell(tbl_s.cell(r_i, ci), txt, size=10.5, bold=bld, color=clr, bg=row_bg, pad_tb=0.02)
+                _set_cell_borders(tbl_s.cell(r_i, ci), bottom="E2E8F0")
 
             bar_w = max(bar_max_w * (pct / max_pct), 0.10)
-            bar_y = tbl_top + row_h * r_i + Inches(0.14)
-            _add_rect_bar(s3, bar_col_x, bar_y, Inches(bar_max_w), Inches(0.13), "F1F5F9")
-            _add_rect_bar(s3, bar_col_x, bar_y, Inches(bar_w), Inches(0.13), "1E3A5F")
+            bar_y = tbl_top + row_h * r_i + (row_h - Inches(0.14)) / 2
+            _add_rect_bar(s3, bar_col_x, bar_y, Inches(bar_max_w), Inches(0.14), "F1F5F9")
+            _add_rect_bar(s3, bar_col_x, bar_y, Inches(bar_w), Inches(0.14), "1E3A5F")
 
         if has_total:
             tr = n_data_rows + 1
@@ -1131,20 +1076,21 @@ def export_3slide_pptx(
                 ("100.0%", "0F172A"),
             ]
             for ci, (txt, clr) in enumerate(tot_vals):
-                _style_cell(tbl_s.cell(tr, ci), txt, size=9.8, bold=True, color=clr, bg="F8FAFC", pad_tb=0.02)
-                _set_cell_borders(tbl_s.cell(tr, ci), top="CBD5E1", bottom="CBD5E1", left=None, right=None)
+                _style_cell(tbl_s.cell(tr, ci), txt, size=10.8, bold=True, color=clr, bg="F8FAFC", pad_tb=0.02)
+                _set_cell_borders(tbl_s.cell(tr, ci), top="CBD5E1", bottom="CBD5E1")
 
-    bottom_top = Inches(4.18)
-    bottom_h = Inches(2.94)
+    bottom_top, bottom_h = Inches(4.24), Inches(2.90)
 
-    # 左下角：實價登錄分期分析（2×2 緊湊卡，放第 1 個月 / 前 3 個月 / 前半年 / 1 年）
+    # 左下角：實價登錄分期分析（2×2）
     left_x, left_w = Inches(0.50), Inches(6.05)
-    sec_l = s3.shapes.add_textbox(left_x, bottom_top, left_w, Inches(0.30))
-    lp = sec_l.text_frame.paragraphs[0]
-    lr = lp.add_run()
+    sec_l = s3.shapes.add_textbox(left_x, bottom_top, left_w, Inches(0.32))
+    ltf = sec_l.text_frame
+    ltf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    ltf.margin_left = ltf.margin_right = ltf.margin_top = ltf.margin_bottom = Inches(0)
+    lr = ltf.paragraphs[0].add_run()
     lr.text = "實價登錄分期分析"
     lr.font.name = "Microsoft JhengHei"
-    lr.font.size = Pt(11.5)
+    lr.font.size = Pt(12.5)
     lr.font.bold = True
     lr.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
 
@@ -1155,81 +1101,86 @@ def export_3slide_pptx(
         for i, pr in enumerate(period_rows[:4]):
             col_i, row_i = i % 2, i // 2
             cx = left_x + col_i * (cw + Inches(0.16))
-            cy = bottom_top + Inches(0.34) + row_i * (ch + Inches(0.12))
+            cy = bottom_top + Inches(0.36) + row_i * (ch + Inches(0.10))
             _add_rect_bar(s3, cx, cy, cw, ch, "FFFFFF", line_hex="E2E8F0")
-            _add_rect_bar(s3, cx, cy, Inches(0.05), ch, accent_colors[i % len(accent_colors)])
+            _add_rect_bar(s3, cx, cy, Inches(0.055), ch, accent_colors[i % len(accent_colors)])
 
-            box = s3.shapes.add_textbox(cx + Inches(0.14), cy + Inches(0.08), cw - Inches(0.24), ch - Inches(0.14))
+            box = s3.shapes.add_textbox(cx + Inches(0.16), cy + Inches(0.08), cw - Inches(0.26), ch - Inches(0.14))
             tf = box.text_frame
             tf.word_wrap = True
-            tf.margin_left = tf.margin_top = tf.margin_right = tf.margin_bottom = Inches(0)
+            tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+            tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = Inches(0)
 
             p0 = tf.paragraphs[0]
-            p0.space_after = Pt(1)
+            p0.space_after = Pt(2)
             r0 = p0.add_run()
             r0.text = f"{pr.get('期間', '')}  "
             r0.font.name = "Microsoft JhengHei"
-            r0.font.size = Pt(10)
+            r0.font.size = Pt(11.0)
             r0.font.bold = True
             r0.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
             r0s = p0.add_run()
             r0s.text = str(pr.get("平均單價(萬/坪)", "-"))
             r0s.font.name = "Microsoft JhengHei"
-            r0s.font.size = Pt(12.5)
+            r0s.font.size = Pt(14.5)
             r0s.font.bold = True
             r0s.font.color.rgb = RGBColor(0xB4, 0x53, 0x09)
 
             p1 = tf.add_paragraph()
-            p1.line_spacing = 1.22
+            p1.line_spacing = 1.30
             r1 = p1.add_run()
             r1.text = (
                 f"狀態：{pr.get('狀態', '-')}｜筆數：{pr.get('成交筆數', '-')}\n"
                 f"主力：{pr.get('主力戶型', '-')}｜均坪：{pr.get('平均扣車位坪數', '-')}"
             )
             r1.font.name = "Microsoft JhengHei"
-            r1.font.size = Pt(8.6)
+            r1.font.size = Pt(9.5)
             r1.font.color.rgb = RGBColor(0x33, 0x41, 0x55)
 
-    # 右下角：銷售節奏與去化洞察（微調字體、大小、行距）
+    # 右下角：銷售節奏與去化洞察
     right_x, right_w = Inches(6.78), Inches(6.05)
-    _add_rect_bar(s3, right_x, bottom_top + Inches(0.34), right_w, bottom_h - Inches(0.34), "FFFFFF", line_hex="E2E8F0")
-    _add_rect_bar(s3, right_x, bottom_top + Inches(0.34), right_w, Inches(0.045), "B89758")
-
-    sec_r = s3.shapes.add_textbox(right_x, bottom_top, right_w, Inches(0.30))
-    rp = sec_r.text_frame.paragraphs[0]
-    rr = rp.add_run()
+    sec_r = s3.shapes.add_textbox(right_x, bottom_top, right_w, Inches(0.32))
+    rtf = sec_r.text_frame
+    rtf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    rtf.margin_left = rtf.margin_right = rtf.margin_top = rtf.margin_bottom = Inches(0)
+    rr = rtf.paragraphs[0].add_run()
     rr.text = "銷售節奏與去化洞察"
     rr.font.name = "Microsoft JhengHei"
-    rr.font.size = Pt(11.5)
+    rr.font.size = Pt(12.5)
     rr.font.bold = True
     rr.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
 
-    ibox = s3.shapes.add_textbox(right_x + Inches(0.18), bottom_top + Inches(0.46), right_w - Inches(0.36), bottom_h - Inches(0.56))
+    _add_rect_bar(s3, right_x, bottom_top + Inches(0.36), right_w, bottom_h - Inches(0.36), "FFFFFF", line_hex="E2E8F0")
+    _add_rect_bar(s3, right_x, bottom_top + Inches(0.36), right_w, Inches(0.05), "B89758")
+
+    ibox = s3.shapes.add_textbox(right_x + Inches(0.20), bottom_top + Inches(0.50), right_w - Inches(0.40), bottom_h - Inches(0.62))
     itf = ibox.text_frame
     itf.word_wrap = True
+    itf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    itf.margin_left = itf.margin_right = itf.margin_top = itf.margin_bottom = Inches(0)
     clean_insights = [re.sub(r"<[^>]+>", "", x).strip() for x in (pacing_insights or []) if str(x).strip()]
     for idx_i, txt in enumerate(clean_insights[:4]):
         p = itf.paragraphs[0] if idx_i == 0 else itf.add_paragraph()
-        p.line_spacing = 1.30
-        p.space_after = Pt(5)
+        p.line_spacing = 1.38
+        p.space_after = Pt(6)
         if "：" in txt:
             k_part, v_part = txt.split("：", 1)
             rk = p.add_run()
             rk.text = f"• {k_part}："
             rk.font.name = "Microsoft JhengHei"
-            rk.font.size = Pt(9.2)
+            rk.font.size = Pt(10.2)
             rk.font.bold = True
             rk.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
             rv = p.add_run()
             rv.text = v_part
             rv.font.name = "Microsoft JhengHei"
-            rv.font.size = Pt(9.0)
+            rv.font.size = Pt(10.0)
             rv.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
         else:
             r = p.add_run()
             r.text = f"• {txt}"
             r.font.name = "Microsoft JhengHei"
-            r.font.size = Pt(9.0)
+            r.font.size = Pt(10.0)
             r.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
 
     buf = io.BytesIO()
