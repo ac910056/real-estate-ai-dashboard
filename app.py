@@ -52,6 +52,7 @@ MEDIA_META_FILE = "case_media_meta.json"
 MEDIA_DIR = "case_media"
 os.makedirs(MEDIA_DIR, exist_ok=True)
 
+AUTO_LOOKUP_COOLDOWN_SEC = 600
 MOI_176351_ZIP_URL = "https://plvr.land.moi.gov.tw/opendata/lvr_buildcasecsv.zip"
 
 NTPC_GEOVIEWER_URL = (
@@ -388,6 +389,15 @@ def save_json_cache(path, data):
         pass
 
 
+def _in_gemini_cooldown():
+    until_ts = st.session_state.get("gemini_cooldown_until", 0.0)
+    return time.time() < until_ts
+
+
+def _set_gemini_cooldown(seconds=AUTO_LOOKUP_COOLDOWN_SEC):
+    st.session_state["gemini_cooldown_until"] = time.time() + seconds
+
+
 ALIAS_MAP = load_json_cache(ALIAS_MAP_FILE)
 
 
@@ -536,6 +546,7 @@ def natural_sort_key(s):
 
 
 def create_styled_map(center, zoom, is_dark=False):
+    """純淨向量電子地圖（已移除地段／地籍套繪圖層與空拍影像）"""
     base_tile = "CartoDB dark_matter" if is_dark else "CartoDB positron"
     m = folium.Map(
         location=center,
@@ -549,14 +560,6 @@ def create_styled_map(center, zoom, is_dark=False):
         attr="內政部國土測繪中心",
         name="國土測繪電子地圖",
         overlay=False,
-    ).add_to(m)
-    folium.TileLayer(
-        tiles="https://wmts.nlsc.gov.tw/wmts/LANDSECT/default/GoogleMapsCompatible/{z}/{y}/{x}",
-        attr="NLSC 地籍套繪",
-        name="建築套繪／地籍分界",
-        overlay=True,
-        show=True,
-        opacity=0.68,
     ).add_to(m)
     return m
 
@@ -645,9 +648,29 @@ def _style_cell(cell, text, size=9, bold=False, color="1E293B", bg=None, align=N
         _set_cell_bg(cell, bg)
 
 
+def _add_rect_bar(slide, left, top, width, height, fill_hex):
+    shape = slide.shapes.add_shape(1, left, top, width, height)
+    shape.fill.solid()
+    shape.fill.fore_color.rgb = RGBColor.from_string(fill_hex.lstrip("#"))
+    shape.line.fill.background()
+    return shape
+
+
 def export_3slide_pptx(
-    case_name, spec_lines, features_text, perspective_path, map_path,
-    struct_df, period_rows, matrix_df, unit_area_row=None, price_range_row=None
+    case_name,
+    spec_lines,
+    features_text,
+    perspective_path,
+    map_path,
+    struct_df,
+    period_rows,
+    matrix_df,
+    unit_area_row=None,
+    price_range_row=None,
+    total_cnt=0,
+    avg_unit=0.0,
+    latest_roc_yr=115,
+    case_df=None,
 ):
     if not PPTX_AVAILABLE:
         return None
@@ -656,97 +679,129 @@ def export_3slide_pptx(
     prs.slide_height = Inches(7.5)
     blank = prs.slide_layouts[6]
 
-    def add_header(slide, title_text):
-        bar = slide.shapes.add_textbox(Inches(0.5), Inches(0.22), Inches(8.5), Inches(0.55))
+    def add_header(slide, title_text, right_sub="Market Overview"):
+        bar = slide.shapes.add_textbox(Inches(0.5), Inches(0.22), Inches(8.5), Inches(0.52))
         p = bar.text_frame.paragraphs[0]
         r = p.add_run()
         r.text = title_text
         r.font.name = "Microsoft JhengHei"
-        r.font.size = Pt(22)
+        r.font.size = Pt(24)
         r.font.bold = True
         r.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
 
-        sub = slide.shapes.add_textbox(Inches(9.3), Inches(0.28), Inches(3.5), Inches(0.45))
+        sub = slide.shapes.add_textbox(Inches(9.3), Inches(0.28), Inches(3.5), Inches(0.42))
         sp = sub.text_frame.paragraphs[0]
         sp.alignment = PP_ALIGN.RIGHT
         sr = sp.add_run()
-        sr.text = "Market Overview"
+        sr.text = right_sub
         sr.font.name = "Arial"
         sr.font.size = Pt(14)
         sr.font.bold = True
         sr.font.color.rgb = RGBColor(0xB8, 0x97, 0x58)
 
-    # 第 1 頁：左側基本資料＋個案特色；右側上建築套繪圖、下 3D 透視圖
+        _add_rect_bar(slide, Inches(0.5), Inches(0.76), Inches(12.33), Inches(0.015), "CBD5E1")
+
+    # 第 1 頁：左欄基本資料＋個案特色；右欄上＝3D 外觀透視圖、下＝基地小地圖
     s1 = prs.slides.add_slide(blank)
     add_header(s1, case_name)
 
-    info_box = s1.shapes.add_textbox(Inches(0.5), Inches(0.95), Inches(6.5), Inches(6.1))
+    info_box = s1.shapes.add_textbox(Inches(0.5), Inches(0.95), Inches(6.25), Inches(6.15))
     itf = info_box.text_frame
     itf.word_wrap = True
     p0 = itf.paragraphs[0]
-    p0.text = "基 本 資 料"
+    p0.text = "➢ 基 本 資 料"
     p0.font.name = "Microsoft JhengHei"
     p0.font.size = Pt(13)
     p0.font.bold = True
     p0.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
+    p0.space_after = Pt(6)
+
+    hl_keys = ("投資興建", "基地面積", "樓層規劃", "棟戶規劃", "坪數規劃", "成交價格", "推案時間")
     for line in spec_lines:
         p = itf.add_paragraph()
         p.text = line
         p.font.name = "Microsoft JhengHei"
         p.font.size = Pt(10.5)
-        p.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
+        is_hl = any(line.startswith(k) for k in hl_keys)
+        p.font.bold = is_hl
+        p.font.color.rgb = RGBColor(0xB4, 0x53, 0x09) if is_hl else RGBColor(0x1E, 0x29, 0x3B)
+        p.space_after = Pt(3)
 
     fp = itf.add_paragraph()
-    fp.text = "\n個 案 特 色"
+    fp.text = "\n➢ 個 案 特 色"
     fp.font.name = "Microsoft JhengHei"
     fp.font.size = Pt(13)
     fp.font.bold = True
     fp.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
+    fp.space_after = Pt(4)
     for line in (features_text or "待補齊").splitlines():
         if line.strip():
             p = itf.add_paragraph()
             p.text = f"• {line.strip()}"
             p.font.name = "Microsoft JhengHei"
             p.font.size = Pt(10.5)
+            p.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
+            p.space_after = Pt(3)
+
+    if perspective_path and os.path.exists(perspective_path):
+        s1.shapes.add_picture(perspective_path, Inches(6.95), Inches(0.95), width=Inches(5.88))
+    else:
+        _add_rect_bar(s1, Inches(6.95), Inches(0.95), Inches(5.88), Inches(3.25), "F1F5F9")
+        ph = s1.shapes.add_textbox(Inches(6.95), Inches(2.35), Inches(5.88), Inches(0.5))
+        pp = ph.text_frame.paragraphs[0]
+        pp.alignment = PP_ALIGN.CENTER
+        pp.text = "［3D 外觀透視圖待插入］"
+        pp.font.name = "Microsoft JhengHei"
+        pp.font.size = Pt(12)
+        pp.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
 
     if map_path and os.path.exists(map_path):
-        s1.shapes.add_picture(map_path, Inches(7.25), Inches(0.95), width=Inches(5.55))
+        s1.shapes.add_picture(map_path, Inches(6.95), Inches(4.40), width=Inches(5.88))
     else:
-        ph = s1.shapes.add_textbox(Inches(7.25), Inches(1.6), Inches(5.55), Inches(1.2))
-        ptf = ph.text_frame
-        ptf.paragraphs[0].text = "［建築套繪／基地配置圖待插入］"
-    if perspective_path and os.path.exists(perspective_path):
-        s1.shapes.add_picture(perspective_path, Inches(7.25), Inches(4.15), width=Inches(5.55))
-    else:
-        ph2 = s1.shapes.add_textbox(Inches(7.25), Inches(4.8), Inches(5.55), Inches(1.2))
-        ptf2 = ph2.text_frame
-        ptf2.paragraphs[0].text = "［3D 外觀透視圖待插入］"
+        _add_rect_bar(s1, Inches(6.95), Inches(4.40), Inches(5.88), Inches(2.65), "F1F5F9")
+        ph2 = s1.shapes.add_textbox(Inches(6.95), Inches(5.50), Inches(5.88), Inches(0.5))
+        pp2 = ph2.text_frame.paragraphs[0]
+        pp2.alignment = PP_ALIGN.CENTER
+        pp2.text = "［基地小地圖待插入］"
+        pp2.font.name = "Microsoft JhengHei"
+        pp2.font.size = Pt(12)
+        pp2.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
 
-    # 第 2 頁：實價登錄銷控表（含戶別坪數、總價區間、分棟淡底色、115紅字/114黑字）
+    # 第 2 頁：實價登錄銷控表（含銷售摘要列、戶別坪數、總價區間）
     s2 = prs.slides.add_slide(blank)
-    add_header(s2, f"{case_name}｜實價登錄銷控表")
+    add_header(s2, case_name)
+
+    kpi_bar = s2.shapes.add_textbox(Inches(0.5), Inches(0.84), Inches(12.33), Inches(0.32))
+    kp = kpi_bar.text_frame.paragraphs[0]
+    kr = kp.add_run()
+    kr.text = f"{latest_roc_yr}年實價登錄  銷售戶數：{total_cnt}戶  成交均價：{avg_unit:.1f}萬/坪"
+    kr.font.name = "Microsoft JhengHei"
+    kr.font.size = Pt(11)
+    kr.font.bold = True
+    kr.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
+
     if matrix_df is not None and not matrix_df.empty:
-        view_df = matrix_df.iloc[:24, :16]
-        extra_rows = (1 if unit_area_row else 0) + (1 if price_range_row else 0)
-        rows, cols = view_df.shape[0] + 1 + extra_rows, view_df.shape[1] + 1
-        tbl = s2.shapes.add_table(rows, cols, Inches(0.35), Inches(0.9), Inches(12.6), Inches(6.2)).table
-        _style_cell(tbl.cell(0, 0), "樓層＼戶別", size=8, bold=True, bg="FAF9F6")
+        view_df = matrix_df.iloc[:24, :18]
+        has_range = bool(price_range_row)
+        rows = view_df.shape[0] + 1 + (1 if has_range else 0)
+        cols = view_df.shape[1] + 1
+        tbl = s2.shapes.add_table(rows, cols, Inches(0.35), Inches(1.20), Inches(12.63), Inches(5.95)).table
+        _style_cell(tbl.cell(0, 0), "樓層＼戶別", size=7.5, bold=True, bg="FAF9F6")
         for c_i, col_name in enumerate(view_df.columns, start=1):
             b_bg = "F3F1EC" if c_i % 2 == 1 else "EFE7DA"
-            _style_cell(tbl.cell(0, c_i), col_name, size=8, bold=True, bg=b_bg)
+            ping_txt = unit_area_row.get(col_name, "") if unit_area_row else ""
+            header_lbl = f"{col_name}\n{ping_txt}" if ping_txt else str(col_name)
+            _style_cell(tbl.cell(0, c_i), header_lbl, size=7, bold=True, bg=b_bg)
+
         cur_r = 1
-        if unit_area_row:
-            _style_cell(tbl.cell(cur_r, 0), "戶別坪數", size=7.5, bold=True, bg="F8FAFC")
+        if has_range:
+            _style_cell(tbl.cell(cur_r, 0), "總價區間", size=7, bold=True, bg="F8FAFC")
             for c_i, col_name in enumerate(view_df.columns, start=1):
-                _style_cell(tbl.cell(cur_r, c_i), unit_area_row.get(col_name, ""), size=7.5, bg="F8FAFC")
+                _style_cell(tbl.cell(cur_r, c_i), price_range_row.get(col_name, ""), size=6.5, bg="F8FAFC")
             cur_r += 1
-        if price_range_row:
-            _style_cell(tbl.cell(cur_r, 0), "總價區間", size=7.5, bold=True, bg="F8FAFC")
-            for c_i, col_name in enumerate(view_df.columns, start=1):
-                _style_cell(tbl.cell(cur_r, c_i), price_range_row.get(col_name, ""), size=7.5, bg="F8FAFC")
-            cur_r += 1
+
         for idx_val, row_vals in view_df.iterrows():
-            _style_cell(tbl.cell(cur_r, 0), idx_val, size=7.5, bold=True, bg="FAF9F6")
+            _style_cell(tbl.cell(cur_r, 0), idx_val, size=7, bold=True, bg="FAF9F6")
             for c_i, v in enumerate(row_vals, start=1):
                 txt = "" if pd.isna(v) else str(v)
                 is_new = txt.startswith("115*") or txt.startswith("2026*")
@@ -754,48 +809,110 @@ def export_3slide_pptx(
                 _style_cell(
                     tbl.cell(cur_r, c_i),
                     clean_txt,
-                    size=7,
+                    size=6.5,
                     bold=bool(clean_txt),
                     color="B91C1C" if is_new else "1E293B",
                 )
             cur_r += 1
 
-    # 第 3 頁：戶型成交結構 + 第1個月/前3個月/前半年/1年 分開卡片
+    # 第 3 頁：戶型成交結構表（含藍色進度條＋合計列）＋分期分析卡片
     s3 = prs.slides.add_slide(blank)
-    add_header(s3, f"{case_name}｜戶型成交結構與分期分析")
+    add_header(s3, case_name)
+
     if struct_df is not None and not struct_df.empty:
-        room_bg = {"套房": "E8E0F2", "1房": "F2C6C6", "2房": "F9DEC9", "3房": "DCE8F7", "4房": "E2F0D9"}
-        tbl_s = s3.shapes.add_table(
-            len(struct_df) + 1, len(struct_df.columns), Inches(0.5), Inches(0.95), Inches(12.3), Inches(2.2)
-        ).table
-        for c_i, c_name in enumerate(struct_df.columns):
-            _style_cell(tbl_s.cell(0, c_i), c_name, size=9.5, bold=True, color="FFFFFF", bg="1E3A5F")
-        for r_i, r_vals in enumerate(struct_df.itertuples(index=False), start=1):
-            bg_c = room_bg.get(str(r_vals[0]), "FFFFFF")
-            for c_i, v in enumerate(r_vals):
-                _style_cell(tbl_s.cell(r_i, c_i), v, size=9.5, bold=(c_i == 0), bg=bg_c if c_i == 0 else "FFFFFF")
+        sub_title = s3.shapes.add_textbox(Inches(0.5), Inches(0.86), Inches(12.33), Inches(0.36))
+        sp = sub_title.text_frame.paragraphs[0]
+        sp.alignment = PP_ALIGN.CENTER
+        sr = sp.add_run()
+        sr.text = "戶型成交結構與均價總覽（平均單價不含車位｜平均總價含車位｜平均坪數扣車位）"
+        sr.font.name = "Microsoft JhengHei"
+        sr.font.size = Pt(12)
+        sr.font.bold = True
+        sr.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
+
+        room_bg = {"套房": "E8E0F2", "1房": "F2C6C6", "2房": "F9DEC9", "3房": "DCE8F7", "4房": "E2F0D9", "5房": "E5E7EB"}
+        n_data_rows = len(struct_df)
+        has_total = case_df is not None and not case_df.empty
+        tbl_rows = n_data_rows + 1 + (1 if has_total else 0)
+        tbl_left = Inches(0.5)
+        tbl_top = Inches(1.26)
+        tbl_w = Inches(12.33)
+        row_h = Inches(0.42)
+        tbl_s = s3.shapes.add_table(tbl_rows, 7, tbl_left, tbl_top, tbl_w, row_h * tbl_rows).table
+
+        col_widths = [1.65, 2.55, 1.85, 1.85, 1.75, 1.34, 1.34]
+        for idx_w, cw in enumerate(col_widths):
+            tbl_s.columns[idx_w].width = Inches(cw)
+
+        headers = ["戶型分類", "佔比進度條", "平均單價\n(不含車位)", "平均總價\n(含車位)", "平均坪數\n(扣車位)", "成交筆數", "成交佔比"]
+        for c_i, h_txt in enumerate(headers):
+            _style_cell(tbl_s.cell(0, c_i), h_txt, size=9.5, bold=True, color="334155", bg="F4F6F9")
+
+        max_pct = max(float(struct_df["佔比(%)"].max()), 1.0)
+        bar_col_x = tbl_left + Inches(col_widths[0] + 0.12)
+        bar_max_w = col_widths[1] - 0.24
+
+        for r_i, (_, r) in enumerate(struct_df.iterrows(), start=1):
+            rm = str(r["房型"])
+            pct = float(r["佔比(%)"])
+            _style_cell(tbl_s.cell(r_i, 0), rm, size=10, bold=True, color="0F172A", bg=room_bg.get(rm, "FFFFFF"))
+            _style_cell(tbl_s.cell(r_i, 1), "", size=9, bg="FFFFFF")
+            _style_cell(tbl_s.cell(r_i, 2), f"{r['平均單價']:.1f} 萬/坪", size=9.5, bg="FFFFFF")
+            _style_cell(tbl_s.cell(r_i, 3), f"{r['平均總價']:,.0f} 萬", size=9.5, bg="FFFFFF")
+            _style_cell(tbl_s.cell(r_i, 4), f"{r['平均純建坪']:.1f} 坪", size=9.5, bg="FFFFFF")
+            _style_cell(tbl_s.cell(r_i, 5), f"{int(r['成交戶數'])} 筆", size=9.5, bg="FFFFFF")
+            _style_cell(tbl_s.cell(r_i, 6), f"{pct:.1f}%", size=9.5, bold=True, color="475569", bg="FFFFFF")
+
+            bar_w = max(bar_max_w * (pct / max_pct), 0.08)
+            bar_y = tbl_top + row_h * r_i + Inches(0.13)
+            _add_rect_bar(s3, bar_col_x, bar_y, Inches(bar_w), Inches(0.16), "1D56E8")
+
+        if has_total:
+            tr = n_data_rows + 1
+            all_u = case_df["扣車位單價"].mean()
+            all_t = case_df["總價(萬)"].mean()
+            all_a = (case_df["建坪"] - case_df.get("車位坪", 0)).mean()
+            _style_cell(tbl_s.cell(tr, 0), "全案合計", size=10, bold=True, bg="F8FAFC")
+            _style_cell(tbl_s.cell(tr, 1), "總平均", size=9.5, bold=True, bg="F8FAFC")
+            _style_cell(tbl_s.cell(tr, 2), f"{all_u:.1f} 萬/坪", size=9.5, bold=True, bg="F8FAFC")
+            _style_cell(tbl_s.cell(tr, 3), f"{all_t:,.0f} 萬", size=9.5, bold=True, bg="F8FAFC")
+            _style_cell(tbl_s.cell(tr, 4), f"{all_a:.1f} 坪", size=9.5, bold=True, bg="F8FAFC")
+            _style_cell(tbl_s.cell(tr, 5), f"{len(case_df)} 筆", size=9.5, bold=True, bg="F8FAFC")
+            _style_cell(tbl_s.cell(tr, 6), "100.0%", size=9.5, bold=True, bg="F8FAFC")
 
     if period_rows:
+        sec_t = s3.shapes.add_textbox(Inches(0.5), Inches(4.25), Inches(12.33), Inches(0.35))
+        stp = sec_t.text_frame.paragraphs[0]
+        stp.text = "實價登錄分期分析（第 1 個月 / 前 3 個月 / 前半年 / 1 年）"
+        stp.font.name = "Microsoft JhengHei"
+        stp.font.size = Pt(12)
+        stp.font.bold = True
+        stp.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
+
         card_w = Inches(2.92)
-        gap = Inches(0.206)
+        gap = Inches(0.215)
         start_x = Inches(0.5)
         for i, pr in enumerate(period_rows[:4]):
             x = start_x + i * (card_w + gap)
-            box = s3.shapes.add_textbox(x, Inches(3.45), card_w, Inches(3.4))
+            _add_rect_bar(s3, x, Inches(4.68), card_w, Inches(2.35), "F8FAFC")
+            _add_rect_bar(s3, x, Inches(4.68), card_w, Inches(0.06), "1E3A5F")
+            box = s3.shapes.add_textbox(x + Inches(0.14), Inches(4.82), card_w - Inches(0.28), Inches(2.1))
             tf = box.text_frame
             tf.word_wrap = True
             p_title = tf.paragraphs[0]
             p_title.text = f"【{pr.get('期間', '')}】"
             p_title.font.name = "Microsoft JhengHei"
-            p_title.font.size = Pt(13)
+            p_title.font.size = Pt(12)
             p_title.font.bold = True
             p_title.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
+            p_title.space_after = Pt(6)
             for k in ("狀態", "成交筆數", "主力戶型", "平均扣車位坪數", "平均單價(萬/坪)"):
                 p = tf.add_paragraph()
                 p.text = f"{k}：{pr.get(k, '-')}"
                 p.font.name = "Microsoft JhengHei"
-                p.font.size = Pt(10.5)
+                p.font.size = Pt(10)
                 p.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
+                p.space_after = Pt(3)
 
     buf = io.BytesIO()
     prs.save(buf)
@@ -1079,6 +1196,76 @@ def search_resale_listings(case_name, dist):
         return parsed, None
     except Exception as e:
         return None, str(e)
+
+
+def ensure_case_enriched_for_export(
+    norm_case_key,
+    clean_case_query,
+    district,
+    spec_overrides,
+    resale_cache,
+    force=False,
+):
+    """在輸出/檢視前自動補齊規格與三大平台待售量（有快取不重查、429 自動降級）。"""
+    if not client or not norm_case_key:
+        return spec_overrides, resale_cache, []
+
+    session_seen = st.session_state.setdefault("auto_enriched_cases", set())
+    messages = []
+
+    cur_ov = dict(spec_overrides.get(norm_case_key, {}))
+    need_spec = force or (
+        norm_case_key not in session_seen
+        and not any(str(cur_ov.get(k, "")).strip() for k in ("使用分區", "基地面積", "建築設計", "營造公司", "個案特色"))
+    )
+
+    rc = dict(resale_cache.get(norm_case_key, {}))
+    need_resale = force or (
+        norm_case_key not in session_seen
+        and not any(str(rc.get(k, "")).strip() for k in ("591待售", "信義待售", "永慶待售"))
+    )
+
+    if not need_spec and not need_resale:
+        return spec_overrides, resale_cache, messages
+
+    if _in_gemini_cooldown() and not force:
+        remain = int(st.session_state["gemini_cooldown_until"] - time.time())
+        messages.append(f"Gemini 額度冷卻中（約剩 {remain} 秒），已先以現有實登／建照／快取輸出。")
+        return spec_overrides, resale_cache, messages
+
+    session_seen.add(norm_case_key)
+
+    if need_spec:
+        found, err = auto_fill_spec_with_search(clean_case_query, district)
+        if err:
+            if "429" in err or "RESOURCE_EXHAUSTED" in err:
+                _set_gemini_cooldown()
+                messages.append("Gemini 免費額度達上限（429），已暫停自動補齊並改用既有資料輸出。")
+            else:
+                messages.append(f"自動補齊規格略過：{err}")
+        elif found:
+            for k, v in found.items():
+                if v and (force or not str(cur_ov.get(k, "")).strip()):
+                    cur_ov[k] = str(v).strip()
+            spec_overrides[norm_case_key] = cur_ov
+            save_json_cache(SPEC_OVERRIDE_FILE, spec_overrides)
+            messages.append("已自動補齊建案規格與特色。")
+        time.sleep(0.4)
+
+    if need_resale:
+        found_rc, err_rc = search_resale_listings(clean_case_query, district)
+        if err_rc:
+            if "429" in err_rc or "RESOURCE_EXHAUSTED" in err_rc:
+                _set_gemini_cooldown()
+                messages.append("Gemini 免費額度達上限（429），已暫停自動查待售量。")
+            else:
+                messages.append(f"自動查待售量略過：{err_rc}")
+        elif found_rc:
+            resale_cache[norm_case_key] = found_rc
+            save_json_cache(RESALE_CACHE_FILE, resale_cache)
+            messages.append("已自動更新 591／信義／永慶待售量。")
+
+    return spec_overrides, resale_cache, messages
 
 
 def _normalize_addr_for_geo(addr):
@@ -1828,6 +2015,7 @@ with st.sidebar:
         st.success("已清除！下次載入將以新版定位重抓。")
 
     st.divider()
+    auto_enrich_on_output = st.checkbox("輸出／檢視前自動補齊缺漏與待售量", value=True)
     exclude_bad = st.checkbox("排除一樓店面與解約戶", value=True)
     exclude_special = st.checkbox("排除特殊戶（露/特/裝）", value=False)
 
@@ -1971,17 +2159,23 @@ matched_lic, cand_df, match_status = (
 )
 audit_df, audit_issues = run_data_audit(case_df, backup_spec, matched_lic, max_tf) if not is_area_view else (case_df.copy(), [])
 resale_cache = load_json_cache(RESALE_CACHE_FILE)
+spec_overrides = load_json_cache(SPEC_OVERRIDE_FILE)
+
+auto_msgs = []
+if not is_area_view and auto_enrich_on_output:
+    spec_overrides, resale_cache, auto_msgs = ensure_case_enriched_for_export(
+        norm_selected_case, clean_case_query, district, spec_overrides, resale_cache
+    )
+
 rc = resale_cache.get(norm_selected_case, {}) if not is_area_view else {}
 abs_info = calc_absorption_and_supply(case_df, backup_spec, rc, avg_monthly_sales) if not is_area_view else {}
-
-spec_overrides = load_json_cache(SPEC_OVERRIDE_FILE)
 ov = spec_overrides.get(norm_selected_case) or spec_overrides.get(selected_case, {})
 case_media = media_meta.get(norm_selected_case, {})
 perspective_path = case_media.get("perspective") if case_media.get("perspective") and os.path.exists(case_media.get("perspective")) else None
 map_img_path = case_media.get("map_img") if case_media.get("map_img") and os.path.exists(case_media.get("map_img")) else None
 
 lic_no = format_license_no((matched_lic.get("license_number", "") if matched_lic else "") or backup_spec.get("建照/使照號碼", "") or ov.get("建照/使照號碼", ""))
-lic_prop = (matched_lic.get("proprietor", "") if matched_lic else "") or backup_spec.get("投資興建", "") or "待確認"
+lic_prop = (matched_lic.get("proprietor", "") if matched_lic else "") or backup_spec.get("投資興建", "") or ov.get("投資興建", "") or "待確認"
 lic_zone = (matched_lic.get("land_use_zoning", "") if matched_lic else "") or ov.get("使用分區", "") or "待確認"
 lic_area = format_site_area_ping((matched_lic.get("site_area", "") if matched_lic else "") or ov.get("基地面積", "")) or "待確認"
 lic_arch = (matched_lic.get("architect", "") if matched_lic else "") or ov.get("建築設計", "") or "待確認"
@@ -2076,6 +2270,9 @@ tab1, tab_matrix, tab2, tab3, tab4 = st.tabs(["戰情總覽", "銷控表與銷�
 
 # === TAB 1：戰情總覽 ===
 with tab1:
+    if auto_msgs:
+        st.caption(" / ".join(auto_msgs))
+
     row1_left, row1_right = st.columns([1.05, 1.05], gap="small")
     with row1_left:
         st.markdown(
@@ -2172,7 +2369,7 @@ with tab1:
                 ).add_to(m)
             folium.LayerControl().add_to(m)
             st_folium(m, width=None, height=440, key=f"area_map_{deal_mode}_{IS_DARK_THEME}", returned_objects=[])
-            st.caption(f"已定位 {len(markers_data)} / {min(len(proj_stats), 60)} 個標的（已移除空拍圖，右上角可切換國土測繪／建築套繪圖層）。")
+            st.caption(f"已定位 {len(markers_data)} / {min(len(proj_stats), 60)} 個標的（已移除空拍圖與地段套繪圖層）。")
 
             with st.expander("⚔️ 多案競品 PK 矩陣（一次勾選 2～6 案並排比較）", expanded=True):
                 pk_candidates = sorted(df["建案名稱"].dropna().unique().tolist())
@@ -2252,26 +2449,20 @@ with tab1:
                 if feat_text.strip():
                     st.markdown('<ul class="spec-feat-ul">' + "".join(f"<li>{line.strip()}</li>" for line in feat_text.splitlines() if line.strip()) + "</ul>", unsafe_allow_html=True)
                 else:
-                    st.caption("尚未填寫個案特色，可點擊下方按鈕自動搜尋補齊。")
+                    st.caption("尚未填寫個案特色，將自動補齊或可於下方強制重查。")
 
-                if st.button("🔍 自動上網搜尋並補齊缺漏欄位", key=f"autofill_{norm_selected_case}", use_container_width=True):
-                    with st.spinner("透過 Google 搜尋建案規格表中..."):
-                        found, err = auto_fill_spec_with_search(clean_case_query, district)
-                        if err:
-                            st.warning("Gemini API 免費額度已達上限（429），請稍後再試。" if "429" in err or "RESOURCE_EXHAUSTED" in err else f"搜尋失敗：{err}")
-                        elif found:
-                            cur = spec_overrides.get(norm_selected_case, {})
-                            for k, v in found.items():
-                                if v and not str(cur.get(k, "")).strip():
-                                    cur[k] = str(v).strip()
-                            spec_overrides[norm_selected_case] = cur
-                            save_json_cache(SPEC_OVERRIDE_FILE, spec_overrides)
-                            st.success("已自動搜尋並補齊欄位！")
-                            st.rerun()
+                if st.button("🔄 強制重新上網補齊規格與特色", key=f"autofill_{norm_selected_case}", use_container_width=True):
+                    with st.spinner("強制重查建案規格表中..."):
+                        spec_overrides, resale_cache, msgs = ensure_case_enriched_for_export(
+                            norm_selected_case, clean_case_query, district, spec_overrides, resale_cache, force=True
+                        )
+                        for m_txt in msgs:
+                            st.info(m_txt)
+                        st.rerun()
 
-                with st.expander("🖼️ 上傳 3D 透視圖／建築套繪小地圖＆編輯基本資料"):
+                with st.expander("🖼️ 上傳 3D 透視圖／基地小地圖＆編輯基本資料"):
                     up_persp = st.file_uploader("插入 3D 外觀透視圖", type=["png", "jpg", "jpeg", "webp"], key=f"up_p_{norm_selected_case}")
-                    up_map = st.file_uploader("插入建築套繪／小地圖", type=["png", "jpg", "jpeg", "webp"], key=f"up_m_{norm_selected_case}")
+                    up_map = st.file_uploader("插入基地小地圖／配置圖", type=["png", "jpg", "jpeg", "webp"], key=f"up_m_{norm_selected_case}")
                     if st.button("💾 儲存上傳圖片", key=f"btn_img_{norm_selected_case}", use_container_width=True):
                         if up_persp:
                             save_uploaded_media(norm_selected_case, "perspective", up_persp)
@@ -2317,6 +2508,10 @@ with tab1:
                         matrix_export_df,
                         unit_area_row=unit_area_row_pptx,
                         price_range_row=price_range_row_pptx,
+                        total_cnt=n_filtered,
+                        avg_unit=avg_unit,
+                        latest_roc_yr=latest_roc_yr,
+                        case_df=case_df,
                     )
                     st.download_button(
                         "📊 一鍵匯出 3 頁版 PPTX",
@@ -2330,7 +2525,13 @@ with tab1:
 
         with row2_right:
             with st.container(border=True):
-                st.markdown('<div class="spec-section-title">➢ 建築套繪與基地小地圖（300m / 500m）</div>', unsafe_allow_html=True)
+                st.markdown('<div class="spec-section-title">➢ 3D 外觀透視圖</div>', unsafe_allow_html=True)
+                if perspective_path:
+                    st.image(perspective_path, use_container_width=True)
+                else:
+                    st.caption("尚未插入 3D 透視圖，可於左側展開區上傳。")
+
+                st.markdown('<div class="spec-section-title">➢ 基地小地圖（300m / 500m）</div>', unsafe_allow_html=True)
                 if map_img_path:
                     st.image(map_img_path, use_container_width=True)
                 else:
@@ -2361,12 +2562,6 @@ with tab1:
                             st.success("已鎖定此建案座標！")
                             st.rerun()
 
-                st.markdown('<div class="spec-section-title">➢ 3D 外觀透視圖</div>', unsafe_allow_html=True)
-                if perspective_path:
-                    st.image(perspective_path, use_container_width=True)
-                else:
-                    st.caption("尚未插入 3D 透視圖，可於左側展開區上傳。")
-
                 st.markdown('<div class="spec-section-title">➢ 中古屋待售量（三大平台）</div>', unsafe_allow_html=True)
                 st.markdown(
                     f"""
@@ -2380,16 +2575,6 @@ with tab1:
                 )
                 if abs_info.get("mos"):
                     st.caption(f"⏱️ **中古轉售賣壓推估**：待售去化月數約 **{abs_info['mos']} 個月**（以單一平台最高 {abs_info['est_supply']} 戶推算）")
-                if st.button("🔎 自動搜尋 591 / 信義 / 永慶 待售量", key=f"resale_{norm_selected_case}", use_container_width=True):
-                    with st.spinner("透過 Google 搜尋三大平台公開待售筆數..."):
-                        found_rc, err_rc = search_resale_listings(clean_case_query, district)
-                        if err_rc:
-                            st.warning("Gemini API 免費額度已達上限（429），請稍後再試。" if "429" in err_rc or "RESOURCE_EXHAUSTED" in err_rc else f"搜尋失敗：{err_rc}")
-                        elif found_rc:
-                            resale_cache[norm_selected_case] = found_rc
-                            save_json_cache(RESALE_CACHE_FILE, resale_cache)
-                            st.success("已更新三大平台待售量！")
-                            st.rerun()
                 q_enc = urllib.parse.quote(clean_case_query)
                 l1, l2, l3 = st.columns(3)
                 l1.link_button("591 查詢", f"[https://www.google.com/search?q=site:591.com.tw](https://www.google.com/search?q=site:591.com.tw)+{q_enc}", use_container_width=True)
