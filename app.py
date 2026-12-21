@@ -38,6 +38,7 @@ st.set_page_config(
     page_title="甲桂林廣告雙北實登｜業主報告版",
     page_icon="🏛️",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 
 CACHE_FILE = "moi_dual_taipei_cache.pkl"
@@ -51,6 +52,7 @@ SPEC_OVERRIDE_FILE = "case_spec_overrides.json"
 RESALE_CACHE_FILE = "resale_count_cache.json"
 ALIAS_MAP_FILE = "case_alias_map.json"
 SNAPSHOT_FILE = "sync_snapshot.json"
+AUDIT_BACKUP_FILE = "audit_logs_backup.json"
 MEDIA_META_FILE = "case_media_meta.json"
 MEDIA_DIR = "case_media"
 os.makedirs(MEDIA_DIR, exist_ok=True)
@@ -164,6 +166,7 @@ st.markdown(f"""
     [data-testid="stStatusWidget"] {{ visibility: hidden; pointer-events: none; }}
     header[data-testid="stHeader"] {{ background: transparent !important; pointer-events: none !important; }}
     header[data-testid="stHeader"] button {{ pointer-events: auto !important; }}
+    [data-testid="stSidebar"] {{ display: block !important; visibility: visible !important; }}
 
     .stApp {{ background-color: {T['app_bg']}; color: {T['text']}; font-family: {T['font_family']}; }}
     .block-container {{ padding: 1.8rem 1.8rem 1.8rem 1.8rem !important; max-width: 100% !important; }}
@@ -340,6 +343,8 @@ def save_json_cache(path, data):
 # --- Supabase REST 雙寫與稽核（連線失敗自動退回本機 JSON） ---
 def _supabase_headers():
     url = str(st.secrets.get("SUPABASE_URL", "")).rstrip("/")
+    if url.endswith("/rest/v1"):
+        url = url[:-8]
     key = str(st.secrets.get("SUPABASE_KEY", "")).strip()
     if not url or not key:
         return None, None
@@ -392,11 +397,11 @@ def write_audit_log(action, case_key="", detail=None, actor="單人作業"):
         "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
     ok = sb_upsert("audit_logs", {k: v for k, v in entry.items() if k != "created_at"})
-    logs = load_json_cache("audit_logs_backup.json")
+    logs = load_json_cache(AUDIT_BACKUP_FILE)
     if not isinstance(logs, list):
         logs = []
     logs.append(entry)
-    save_json_cache("audit_logs_backup.json", logs[-200:])
+    save_json_cache(AUDIT_BACKUP_FILE, logs[-200:])
     return ok
 
 
@@ -1080,47 +1085,6 @@ def save_and_diff_snapshot(combined_df):
     return diff_msg
 
 
-def auto_fill_spec_with_search(case_name, dist):
-    if not client:
-        return None, "請先在 Streamlit Secrets 設定 GEMINI_API_KEY。"
-    prompt = f'請查詢台灣建案「{case_name}」（{dist}）公開規格，只回傳合法 JSON：{{"建照/使照號碼":"","投資興建":"","基地位置":"","使用分區":"","基地面積":"","建築設計":"","營造公司":"","房屋結構":"","樓層規劃":"","棟戶規劃":"","坪數規劃":"","公設比":"","完工日期":"","推案時間":"","個案特色":""}}'
-    try:
-        res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt, config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())]))
-        raw = re.sub(r"^```json\s*|\s*```$", "", res.text.strip(), flags=re.MULTILINE).strip()
-        return json.loads(raw), None
-    except Exception as e:
-        return None, str(e)
-
-
-def search_resale_listings(case_name, dist):
-    if not client:
-        return None, "請先在 Streamlit Secrets 設定 GEMINI_API_KEY。"
-    prompt = f'請查詢台灣社區「{case_name}」（{dist}）在 591、信義、永慶待售筆數，只回傳合法 JSON：{{"591待售":"","信義待售":"","永慶待售":""}}'
-    try:
-        res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt, config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())]))
-        raw = re.sub(r"^```json\s*|\s*```$", "", res.text.strip(), flags=re.MULTILINE).strip()
-        parsed = json.loads(raw)
-        parsed["查詢時間"] = datetime.now().strftime("%Y-%m-%d %H:%M")
-        return parsed, None
-    except Exception as e:
-        return None, str(e)
-
-
-def ensure_case_enriched_for_export(norm_case_key, clean_case_query, district, spec_overrides, resale_cache, force=False):
-    if not client or not norm_case_key or _in_gemini_cooldown():
-        return spec_overrides, resale_cache, []
-    seen = st.session_state.setdefault("auto_enriched_cases", set())
-    if not force and norm_case_key in seen:
-        return spec_overrides, resale_cache, []
-    seen.add(norm_case_key)
-    return spec_overrides, resale_cache, []
-
-
-def _normalize_addr_for_geo(addr):
-    s = re.sub(r"\d+\s*[樓Ff層].*$", "", str(addr).strip().translate(_FULL_TO_HALF))
-    return re.sub(r"\(.*?\)|（.*?）", "", re.sub(r"之\d+", "", s)).strip()
-
-
 def _in_taipei_bounds(lat, lon):
     return (24.65 <= lat <= 25.32) and (121.25 <= lon <= 122.05)
 
@@ -1216,13 +1180,13 @@ def _normalize_license_row(rec):
     }
 
 
-def fetch_ntpc_licenses(existing_df=None, focus_districts=None):
+def fetch_ntpc_licenses(existing_df=None):
     rows_by_lic = {}
     if existing_df is not None and not existing_df.empty and "license_number" in existing_df.columns:
         for _, r in existing_df.iterrows():
             rows_by_lic[str(r.get("license_number", "")).strip()] = r.to_dict()
     with requests.Session() as s:
-        for page in range(3):
+        for page in range(5):
             try:
                 resp = s.get(f"https://data.ntpc.gov.tw/api/datasets/c1487d7b-fff1-43d3-a2ce-4716eab4d286/json?page={page}&size=2000", timeout=25)
                 if resp.status_code == 200 and resp.json():
@@ -1349,7 +1313,7 @@ def build_styled_excel(case_name, pivot_src, units, bldg_groups, bldg_color_map,
         ("三向對帳結果", "；".join(audit_issues) if audit_issues else "通過（無異常）"),
         ("資料來源", "內政部實價登錄 + 176351 預售備查 + 雙北建照/使照 + 臺北地政雲/找房+ + 新北愛連網 + 158空間資訊網"),
     ]
-    recent_logs = sb_select("audit_logs", order_col="id.desc", limit=5) or load_json_cache("audit_logs_backup.json")
+    recent_logs = sb_select("audit_logs", order_col="id.desc", limit=5) or load_json_cache(AUDIT_BACKUP_FILE)
     if isinstance(recent_logs, list):
         for lg in recent_logs[-5:]:
             audit_rows.append(("操作稽核", f"{lg.get('created_at','')}｜{lg.get('action','')}｜{lg.get('case_key','')}"))
@@ -1364,6 +1328,7 @@ def build_styled_excel(case_name, pivot_src, units, bldg_groups, bldg_color_map,
 def parse_moi_zip(content_bytes):
     z = zipfile.ZipFile(io.BytesIO(content_bytes))
     cleaned_rows = []
+    skipped_rows = 0
     for prefix, city_name in [("a", "台北市"), ("f", "新北市")]:
         for target_file, deal_type in [(f"{prefix}_lvr_land_b.csv", "預售"), (f"{prefix}_lvr_land_a.csv", "成屋")]:
             if target_file not in z.namelist():
@@ -1401,29 +1366,54 @@ def parse_moi_zip(content_bytes):
                         "扣車位單價": round(net_unit, 2), "格局": layout_str, "備註": note[:20], "是否排除": is_excluded,
                     })
                 except Exception:
-                    continue
-    return pd.DataFrame(cleaned_rows), 0
+                    skipped_rows += 1
+    return pd.DataFrame(cleaned_rows), skipped_rows
 
 
 def fetch_moi_opendata():
-    dfs = []
+    dfs, ok_list, fail_list = [], [], []
+    total_skipped = 0
     with requests.Session() as sess:
         sess.headers.update({"User-Agent": "Mozilla/5.0"})
-        for _label, u in MOI_URLS:
-            try:
-                resp = sess.get(u, timeout=45)
-                if resp.status_code == 200 and len(resp.content) > 1000:
-                    part, _ = parse_moi_zip(resp.content)
-                    if not part.empty:
-                        dfs.append(part)
-            except Exception:
-                continue
+        for label, u in MOI_URLS:
+            success, last_err = False, ""
+            for _attempt in range(3):
+                try:
+                    resp = sess.get(u, timeout=45)
+                    if resp.status_code == 200 and len(resp.content) > 1000:
+                        part, skipped = parse_moi_zip(resp.content)
+                        total_skipped += skipped
+                        if not part.empty:
+                            dfs.append(part)
+                            ok_list.append(f"{label}({len(part)})")
+                            success = True
+                            break
+                        last_err = "無資料"
+                    else:
+                        last_err = f"HTTP {resp.status_code}"
+                except Exception as e:
+                    last_err = str(e)[:40]
+                time.sleep(1.0)
+            if not success:
+                fail_list.append(f"{label}({last_err})")
+    if ok_list:
+        st.info("成功下載期別：" + "、".join(ok_list))
+    if fail_list:
+        st.warning("未成功下載期別：" + "、".join(fail_list))
     if not dfs:
         return pd.DataFrame()
-    combined = pd.concat(dfs, ignore_index=True).drop_duplicates(subset=["交易類型", "建案名稱", "門牌", "樓層", "交易年月", "總價(萬)"])
-    save_and_diff_snapshot(combined)
+    combined = pd.concat(dfs, ignore_index=True)
+    before_cnt = len(combined)
+    combined = combined.drop_duplicates(
+        subset=["交易類型", "建案名稱", "門牌", "原始棟及號", "戶號", "樓層", "交易年月", "總價(萬)", "建坪"]
+    )
+    after_cnt = len(combined)
+    st.caption(f"對帳摘要：略過 {total_skipped} 列｜去重 {before_cnt} → {after_cnt} 筆")
+    diff_msg = save_and_diff_snapshot(combined)
+    if diff_msg:
+        st.success(f"📈 {diff_msg}")
     combined.to_pickle(CACHE_FILE)
-    write_audit_log("sync_moi", "雙北全區", {"rows": int(len(combined))})
+    write_audit_log("sync_moi", "雙北全區", {"rows": int(len(combined)), "skipped": total_skipped})
     return combined
 
 
@@ -1479,13 +1469,21 @@ with st.sidebar:
             live = fetch_moi_opendata()
             if not live.empty:
                 st.session_state["live_df"] = live
+                backup_df, _ = fetch_presale_backup_176351()
+                if not backup_df.empty:
+                    st.session_state["presale_backup_df"] = backup_df
+                ntpc_df = fetch_ntpc_licenses(existing_df=st.session_state.get("ntpc_lic_df"))
+                if not ntpc_df.empty:
+                    st.session_state["ntpc_lic_df"] = ntpc_df
+                tpe_df = fetch_tpe_licenses(existing_df=st.session_state.get("tpe_lic_df"))
+                if not tpe_df.empty:
+                    st.session_state["tpe_lic_df"] = tpe_df
                 st.success(f"實登更新：共 {len(live)} 筆")
                 st.rerun()
             else:
                 st.warning("內政部伺服器未回傳有效資料。")
 
     st.divider()
-    auto_enrich_on_output = st.checkbox("輸出／檢視前自動補齊缺漏與待售量", value=True)
     exclude_bad = st.checkbox("排除一樓店面與解約戶", value=True)
     exclude_special = st.checkbox("排除特殊戶（露/特/裝）", value=False)
 
