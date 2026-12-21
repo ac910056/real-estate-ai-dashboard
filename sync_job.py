@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import time
 import zipfile
 from datetime import datetime, timezone
 
@@ -67,9 +68,21 @@ def fetch_176351_df() -> pd.DataFrame:
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "Referer": "https://plvr.land.moi.gov.tw/",
     }
-    resp = requests.get(MOI_176351_ZIP_URL, headers=headers, timeout=90)
-    print(f"   176351 HTTP {resp.status_code}, bytes={len(resp.content)}")
-    resp.raise_for_status()
+    resp = None
+    for attempt in range(1, 3):
+        try:
+            resp = requests.get(MOI_176351_ZIP_URL, headers=headers, timeout=(15, 60))
+            print(f"   176351 HTTP {resp.status_code}, bytes={len(resp.content)}")
+            resp.raise_for_status()
+            break
+        except Exception as e:
+            print(f"   176351 第 {attempt} 次連線失敗: {e}")
+            if attempt < 2:
+                time.sleep(5)
+            else:
+                print("   ⚠️ 內政部主機封鎖或逾時，本次跳過 176351 下載")
+                return pd.DataFrame()
+
     z = zipfile.ZipFile(io.BytesIO(resp.content))
     names = z.namelist()
     print(f"   ZIP 內檔案: {names[:10]}")
@@ -132,15 +145,18 @@ def main():
     print("2. 下載內政部 176351 預售屋備查...")
     df_176 = fetch_176351_df()
     if df_176.empty:
-        print("   176351 解析後為空（請確認 ZIP 內 CSV 編碼與格式）")
+        print("   176351 無資料（本次略過寫入）")
         return
 
     cols = list(df_176.columns)
     print(f"   原始總筆數: {len(df_176)}")
     print(f"   實際欄位名稱: {cols}")
 
-    # 放寬雙北篩選：縣市、鄉鎮市區、基地坐落、地址任一欄含雙北字樣即保留
-    target_cols = [c for c in cols if any(k in str(c) for k in ("縣市", "市區", "行政區", "坐落", "座落", "地址", "__src_file"))]
+    target_cols = [
+        c
+        for c in cols
+        if any(k in str(c) for k in ("縣市", "市區", "行政區", "坐落", "座落", "地址", "__src_file"))
+    ]
     if target_cols:
         combined = df_176[target_cols].astype(str).agg(" ".join, axis=1)
         mask = combined.str.contains("台北|臺北|新北", na=False)
