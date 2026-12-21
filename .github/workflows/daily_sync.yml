@@ -1,0 +1,20 @@
+name: Daily Real Estate Sync
+
+on:
+  schedule:
+    - cron: "0 19 * * *"  # 每天台灣時間凌晨 03:00 自動執行 (UTC+8)
+  workflow_dispatch:      # 允許在 GitHub Actions 頁面手動點 Run
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pandas requests
+      - env:
+          SUPABASE_REST_URL: ${{ secrets.SUPABASE_REST_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: python sync_job.py
