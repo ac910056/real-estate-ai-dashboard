@@ -3014,7 +3014,26 @@ if n_filtered > 0 and "格局" in case_df.columns:
 auto_area_plan = "，".join(area_by_room) if area_by_room else spec.get("坪數規劃", "待補齊")
 latest_roc_yr = int(latest_ym[:4]) - 1911 if latest_ym[:4].isdigit() else 115
 park_part = f"，車位均{park_avg:.0f}萬" if park_avg > 0 else ""
+sb_proj = sb_projects_map.get(norm_selected_case, {}) if not is_area_view else {}
+sb_lic_no = format_license_no(sb_proj.get("license_no", ""))
+sb_builder = str(sb_proj.get("builder") or "").strip()
+sb_land_no = str(sb_proj.get("land_no") or "").strip()
+sb_floors = str(sb_proj.get("floors") or "").strip()
+sb_units = str(sb_proj.get("total_units") or "").strip()
+sb_escrow = str(sb_proj.get("escrow_bank") or "").strip()
 
+if not lic_no and sb_lic_no:
+    lic_no = sb_lic_no
+if lic_prop == "待補齊" and sb_builder:
+    lic_prop = sb_builder
+if lic_floors == "待補齊" and sb_floors:
+    lic_floors = sb_floors
+if "待補齊" in lic_units and sb_units:
+    lic_units = sb_units
+
+base_loc_val = ov.get("基地位置") or backup_spec.get("基地位置") or spec.get("基地位置", "待補齊")
+if base_loc_val == "待補齊" and sb_land_no:
+    base_loc_val = sb_land_no
 spec_items = [
     ("建照/使照號碼", lic_no or "未綁定（可手動鎖定）", False),
     ("投資興建", lic_prop, True),
