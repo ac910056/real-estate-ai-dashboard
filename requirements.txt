@@ -7,3 +7,4 @@ google-genai
 folium
 streamlit-folium
 python-pptx
+matplotlib
