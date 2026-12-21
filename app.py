@@ -844,13 +844,13 @@ def export_3slide_pptx(
         _add_rect_bar(slide, Inches(0.50), Inches(0.79), Inches(12.33), Inches(0.014), "E2E8F0")
 
     # ==========================================================
-    # 第 1 頁：左圖右表（微軟正黑體、右移對齊、中英間距加寬、特色深色）
+    # 第 1 頁：左圖右表（版型/字體/大小/距離優化、右移對齊、中英間距加寬、特色深色）
     # ==========================================================
     s1 = prs.slides.add_slide(blank)
     add_header(s1, case_name)
 
-    text_x, text_w = Inches(6.80), Inches(6.03)
-    p_hdr = s1.shapes.add_textbox(text_x, Inches(0.95), text_w, Inches(0.34))
+    text_x, text_w = Inches(6.65), Inches(6.18)
+    p_hdr = s1.shapes.add_textbox(text_x, Inches(0.95), text_w, Inches(0.36))
     ph_tf = p_hdr.text_frame
     ph_tf.margin_left = ph_tf.margin_right = ph_tf.margin_top = ph_tf.margin_bottom = Inches(0)
     ph_p = ph_tf.paragraphs[0]
@@ -858,23 +858,23 @@ def export_3slide_pptx(
     rh_cn = ph_p.add_run()
     rh_cn.text = "基本資料"
     rh_cn.font.name = FONT_CN
-    rh_cn.font.size = Pt(14)
+    rh_cn.font.size = Pt(14.5)
     rh_cn.font.bold = True
     rh_cn.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
     rh_en = ph_p.add_run()
     rh_en.text = "      PROJECT SPECS"
     rh_en.font.name = FONT_CN
-    rh_en.font.size = Pt(10)
+    rh_en.font.size = Pt(10.0)
     rh_en.font.bold = True
     rh_en.font.color.rgb = RGBColor(0xB8, 0x97, 0x58)
 
     hl_keys = ("投資興建", "基地面積", "樓層規劃", "棟戶規劃", "坪數規劃", "成交價格", "推案時間")
     safe_specs = list(spec_lines) if spec_lines else ["建照/使照號碼：待確認"]
     n_specs = len(safe_specs)
-    spec_tbl_top = Inches(1.33)
-    spec_tbl_h = Inches(4.42)
+    spec_tbl_top = Inches(1.35)
+    spec_tbl_h = Inches(4.40)
     spec_tbl = s1.shapes.add_table(n_specs, 2, text_x, spec_tbl_top, text_w, spec_tbl_h).table
-    key_w = Inches(1.16)
+    key_w = Inches(1.12)
     spec_tbl.columns[0].width = key_w
     spec_tbl.columns[1].width = text_w - key_w
 
@@ -891,13 +891,13 @@ def export_3slide_pptx(
 
         c_k, c_v = spec_tbl.cell(idx_l, 0), spec_tbl.cell(idx_l, 1)
         _style_cell(
-            c_k, k_part.strip(), size=10.5, bold=True, color="0F172A", bg="FFFFFF",
-            align=PP_ALIGN.LEFT, pad_lr=0.0, pad_tb=0.02, line_spacing=1.25,
+            c_k, k_part.strip(), size=10.8, bold=True, color="0F172A", bg="FFFFFF",
+            align=PP_ALIGN.LEFT, pad_lr=0.0, pad_tb=0.025, line_spacing=1.22,
         )
         _style_cell(
-            c_v, v_part.strip(), size=10.5, bold=is_hl,
+            c_v, v_part.strip(), size=10.8, bold=is_hl,
             color="B45309" if is_hl else "0F172A", bg="FFFFFF",
-            align=PP_ALIGN.LEFT, pad_lr=0.03, pad_tb=0.02, line_spacing=1.25,
+            align=PP_ALIGN.LEFT, pad_lr=0.04, pad_tb=0.025, line_spacing=1.22,
         )
         top_b = "1E3A5F" if idx_l == 0 else None
         bot_b = "CBD5E1" if idx_l == n_specs - 1 else "EFECE4"
@@ -905,8 +905,8 @@ def export_3slide_pptx(
         _set_cell_borders(c_v, top=top_b, bottom=bot_b)
 
     spec_bottom = spec_tbl_top + spec_tbl_h
-    feat_top = Inches(5.90)
-    feat_h = Inches(1.26)
+    feat_top = Inches(5.92)
+    feat_h = Inches(1.24)
     feat_bottom = feat_top + feat_h
 
     feat_box = s1.shapes.add_textbox(text_x, feat_top, text_w, feat_h)
@@ -915,17 +915,17 @@ def export_3slide_pptx(
     ftf.margin_left = ftf.margin_right = ftf.margin_top = ftf.margin_bottom = Inches(0)
     fp = ftf.paragraphs[0]
     fp.alignment = PP_ALIGN.LEFT
-    fp.space_after = Pt(5)
+    fp.space_after = Pt(6)
     rf_cn = fp.add_run()
     rf_cn.text = "個案特色"
     rf_cn.font.name = FONT_CN
-    rf_cn.font.size = Pt(13.5)
+    rf_cn.font.size = Pt(14.0)
     rf_cn.font.bold = True
     rf_cn.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
     rf_en = fp.add_run()
     rf_en.text = "      HIGHLIGHTS"
     rf_en.font.name = FONT_CN
-    rf_en.font.size = Pt(10)
+    rf_en.font.size = Pt(10.0)
     rf_en.font.bold = True
     rf_en.font.color.rgb = RGBColor(0xB8, 0x97, 0x58)
 
@@ -935,15 +935,15 @@ def export_3slide_pptx(
     for line in feat_lines[:2]:
         p = ftf.add_paragraph()
         p.alignment = PP_ALIGN.LEFT
-        p.line_spacing = 1.40
-        p.space_after = Pt(3)
+        p.line_spacing = 1.38
+        p.space_after = Pt(4)
         r = p.add_run()
         r.text = f"•  {line}"
         r.font.name = FONT_CN
         r.font.size = Pt(10.5)
         r.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
 
-    img_x, img_w = Inches(0.50), Inches(5.90)
+    img_x, img_w = Inches(0.50), Inches(5.80)
     persp_y = Inches(0.95)
     persp_h = max(spec_bottom - persp_y, Inches(0.60))
     _add_rect_bar(s1, img_x, persp_y, img_w, persp_h, "FFFFFF", line_hex="E2E8F0")
@@ -997,7 +997,7 @@ def export_3slide_pptx(
         pr2.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
 
     # ==========================================================
-    # 第 2 頁：原生可編輯銷控表（依戶型數動態放大字體、圖例置頂）
+    # 第 2 頁：原生可編輯銷控表（依戶型數動態放大字體、圖例置頂、移除「可編輯」）
     # ==========================================================
     s2 = prs.slides.add_slide(blank)
     add_header(s2, case_name)
@@ -1029,7 +1029,7 @@ def export_3slide_pptx(
     lr_red.font.bold = True
     lr_red.font.color.rgb = RGBColor(0xFE, 0xCA, 0xCA)
     lr_mid = lp.add_run()
-    lr_mid.text = " ／ 黑字：114年成交（可編輯）"
+    lr_mid.text = " ／ 黑字：114年成交"
     lr_mid.font.name = FONT_CN
     lr_mid.font.size = Pt(9.5)
     lr_mid.font.color.rgb = RGBColor(0xE2, 0xE8, 0xF0)
@@ -1110,13 +1110,13 @@ def export_3slide_pptx(
             cur_r += 1
 
     # ==========================================================
-    # 第 3 頁：結構表拉高變大＋實價登錄分析＋右下洞察字級放大
+    # 第 3 頁：結構表拉高變大＋標題放大＋實價登錄分析＋右下洞察字級縮小
     # ==========================================================
     s3 = prs.slides.add_slide(blank)
     add_header(s3, case_name)
 
     if struct_df is not None and not struct_df.empty:
-        sub_title = s3.shapes.add_textbox(Inches(0.50), Inches(0.90), Inches(12.33), Inches(0.34))
+        sub_title = s3.shapes.add_textbox(Inches(0.50), Inches(0.88), Inches(12.33), Inches(0.38))
         stf3 = sub_title.text_frame
         stf3.vertical_anchor = MSO_ANCHOR.MIDDLE
         stf3.margin_left = stf3.margin_right = stf3.margin_top = stf3.margin_bottom = Inches(0)
@@ -1125,14 +1125,14 @@ def export_3slide_pptx(
         sr = sp.add_run()
         sr.text = "戶型成交結構與均價總覽（單價不含車位｜總價含車位｜坪數扣車位）"
         sr.font.name = FONT_CN
-        sr.font.size = Pt(12.5)
+        sr.font.size = Pt(14.5)
         sr.font.bold = True
         sr.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
 
         n_data_rows = len(struct_df)
         has_total = case_df is not None and not case_df.empty
         tbl_rows = n_data_rows + 1 + (1 if has_total else 0)
-        tbl_left, tbl_top = Inches(0.50), Inches(1.26)
+        tbl_left, tbl_top = Inches(0.50), Inches(1.28)
         tbl_w = Inches(12.33)
         target_tbl_h = Inches(3.05)
         row_h = max(int(Inches(0.34)), min(int(Inches(0.62)), int(target_tbl_h / max(tbl_rows, 1))))
@@ -1303,26 +1303,26 @@ def export_3slide_pptx(
     for idx_i, txt in enumerate(clean_insights[:4]):
         p = itf.paragraphs[0] if idx_i == 0 else itf.add_paragraph()
         p.alignment = PP_ALIGN.LEFT
-        p.line_spacing = 1.20
+        p.line_spacing = 1.24
         p.space_after = Pt(5)
         if "：" in txt:
             k_part, v_part = txt.split("：", 1)
             rk = p.add_run()
             rk.text = f"• {k_part}  "
             rk.font.name = FONT_CN
-            rk.font.size = Pt(12.8)
+            rk.font.size = Pt(11.5)
             rk.font.bold = True
             rk.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
             rv = p.add_run()
             rv.text = v_part
             rv.font.name = FONT_CN
-            rv.font.size = Pt(11.0)
+            rv.font.size = Pt(9.8)
             rv.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
         else:
             r = p.add_run()
             r.text = f"• {txt}"
             r.font.name = FONT_CN
-            r.font.size = Pt(11.2)
+            r.font.size = Pt(10.0)
             r.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
 
     buf = io.BytesIO()
