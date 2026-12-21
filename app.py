@@ -580,53 +580,107 @@ def save_uploaded_media(case_key, slot, uploaded_file):
     return out_path
 
 
-def analyze_period_windows(case_df):
+def get_unfiltered_case_df(
+    df_raw,
+    deal_mode,
+    norm_case_name,
+    is_area_view,
+    selected_dists,
+    exclude_bad=True,
+    exclude_special=False,
+):
+    if df_raw is None or df_raw.empty:
+        return pd.DataFrame()
+    base = df_raw.copy()
+    if "交易類型" in base.columns:
+        base = base[base["交易類型"] == deal_mode].copy()
+    base["建案名稱"] = base["建案名稱"].apply(normalize_case_name)
+    if is_area_view:
+        if selected_dists and "行政區" in base.columns:
+            base = base[base["行政區"].isin(selected_dists)].copy()
+    else:
+        base = base[base["建案名稱"] == norm_case_name].copy()
+    if exclude_bad and "是否排除" in base.columns:
+        base = base[base["是否排除"] != "是"].copy()
+    if exclude_special and "備註" in base.columns:
+        base = base[~base["備註"].astype(str).str.contains("露|特|裝", na=False)].copy()
+    base["交易年月"] = base["交易年月"].astype(str)
+    return base
+
+
+def analyze_period_windows(case_df, anchor_df=None):
     if case_df.empty or "交易年月" not in case_df.columns:
         return []
-    tmp = case_df.copy()
-    tmp["_ym_dt"] = pd.to_datetime(tmp["交易年月"].astype(str) + "-01", errors="coerce")
-    tmp = tmp.dropna(subset=["_ym_dt"]).sort_values("_ym_dt")
-    if tmp.empty:
+    src_anchor = anchor_df if (anchor_df is not None and not anchor_df.empty) else case_df
+
+    tmp_cur = case_df.copy()
+    tmp_cur["_ym_dt"] = pd.to_datetime(tmp_cur["交易年月"].astype(str) + "-01", errors="coerce")
+    tmp_cur = tmp_cur.dropna(subset=["_ym_dt"]).sort_values("_ym_dt")
+    if tmp_cur.empty:
         return []
 
-    start_dt = tmp["_ym_dt"].iloc[0]
-    latest_dt = tmp["_ym_dt"].iloc[-1]
+    tmp_anc = src_anchor.copy()
+    tmp_anc["_ym_dt"] = pd.to_datetime(tmp_anc["交易年月"].astype(str) + "-01", errors="coerce")
+    tmp_anc = tmp_anc.dropna(subset=["_ym_dt"]).sort_values("_ym_dt")
+
+    start_dt = tmp_anc["_ym_dt"].iloc[0] if not tmp_anc.empty else tmp_cur["_ym_dt"].iloc[0]
+    latest_dt = tmp_cur["_ym_dt"].iloc[-1]
+    roc_start = f"{start_dt.year - 1911}-{start_dt.month:02d}"
     span_months = (latest_dt.year - start_dt.year) * 12 + (latest_dt.month - start_dt.month) + 1
+    overall_avg = (
+        float(tmp_anc["扣車位單價"].mean())
+        if ("扣車位單價" in tmp_anc.columns and not tmp_anc.empty)
+        else float(tmp_cur["扣車位單價"].mean())
+    )
 
     rows = []
     for label, m_cnt in [("第 1 個月", 1), ("前 3 個月", 3), ("前半年", 6), ("1 年", 12)]:
         if span_months < m_cnt:
             rows.append({
                 "期間": label,
-                "狀態": f"未滿（目前 {span_months} 個月）",
+                "起算年月": roc_start,
+                "狀態": f"未滿（{span_months} 個月）",
                 "成交筆數": "-",
                 "主力戶型": "-",
                 "平均扣車位坪數": "-",
                 "平均單價(萬/坪)": "-",
+                "小結": "累積期數未滿，待後續實登補齊。",
             })
             continue
         cutoff = start_dt + pd.DateOffset(months=m_cnt)
-        sub = tmp[tmp["_ym_dt"] < cutoff]
+        sub = tmp_cur[(tmp_cur["_ym_dt"] >= start_dt) & (tmp_cur["_ym_dt"] < cutoff)]
         if sub.empty:
             rows.append({
                 "期間": label,
+                "起算年月": roc_start,
                 "狀態": "無成交",
                 "成交筆數": 0,
                 "主力戶型": "-",
                 "平均扣車位坪數": "-",
                 "平均單價(萬/坪)": "-",
+                "小結": "該區間尚無揭露成交。",
             })
             continue
         rooms = extract_room_label(sub["格局"])
         top_room = rooms.mode().iloc[0] if not rooms.mode().empty else "-"
         net_ping = (sub["建坪"] - sub.get("車位坪", 0)).mean()
+        sub_avg = float(sub["扣車位單價"].mean())
+        diff_u = sub_avg - overall_avg
+        if abs(diff_u) < 0.8:
+            price_tag = "貼近全案均價"
+        elif diff_u >= 0.8:
+            price_tag = f"高於全案均價 {diff_u:.1f} 萬"
+        else:
+            price_tag = f"低於全案均價 {abs(diff_u):.1f} 萬"
         rows.append({
             "期間": label,
+            "起算年月": roc_start,
             "狀態": "已達成",
             "成交筆數": int(len(sub)),
             "主力戶型": top_room,
             "平均扣車位坪數": f"{net_ping:.1f} 坪",
-            "平均單價(萬/坪)": f"{sub['扣車位單價'].mean():.1f} 萬",
+            "平均單價(萬/坪)": f"{sub_avg:.1f} 萬",
+            "小結": f"{top_room}領跑，單價{price_tag}。",
         })
     return rows
 
@@ -777,12 +831,12 @@ def export_3slide_pptx(
         _add_rect_bar(slide, Inches(0.50), Inches(0.79), Inches(12.33), Inches(0.014), "E2E8F0")
 
     # ==========================================================
-    # 第 1 頁：左圖右表（放大字級、動態列高、嚴格上下左右對齊）
+    # 第 1 頁：左圖右表（左緣切齊、項目與內容緊湊、特色預設 2 點待補齊）
     # ==========================================================
     s1 = prs.slides.add_slide(blank)
     add_header(s1, case_name)
 
-    img_x, img_w = Inches(0.50), Inches(5.85)
+    img_x, img_w = Inches(0.50), Inches(5.75)
     persp_y, persp_h = Inches(0.98), Inches(4.62)
     _add_rect_bar(s1, img_x, persp_y, img_w, persp_h, "FFFFFF", line_hex="E2E8F0")
     if perspective_path and os.path.exists(perspective_path):
@@ -827,9 +881,11 @@ def export_3slide_pptx(
         pr2.font.size = Pt(11.5)
         pr2.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
 
-    text_x, text_w = Inches(6.62), Inches(6.21)
+    text_x, text_w = Inches(6.52), Inches(6.31)
     p_hdr = s1.shapes.add_textbox(text_x, Inches(0.95), text_w, Inches(0.34))
-    ph_p = p_hdr.text_frame.paragraphs[0]
+    ph_tf = p_hdr.text_frame
+    ph_tf.margin_left = ph_tf.margin_right = ph_tf.margin_top = ph_tf.margin_bottom = Inches(0)
+    ph_p = ph_tf.paragraphs[0]
     ph_p.alignment = PP_ALIGN.LEFT
     rh_cn = ph_p.add_run()
     rh_cn.text = "基本資料  "
@@ -849,8 +905,9 @@ def export_3slide_pptx(
     spec_tbl_top = Inches(1.33)
     spec_tbl_h = Inches(4.42)
     spec_tbl = s1.shapes.add_table(n_specs, 2, text_x, spec_tbl_top, text_w, spec_tbl_h).table
-    spec_tbl.columns[0].width = Inches(1.45)
-    spec_tbl.columns[1].width = Inches(4.76)
+    key_w = Inches(1.14)
+    spec_tbl.columns[0].width = key_w
+    spec_tbl.columns[1].width = text_w - key_w
 
     weights = []
     for line in spec_lines:
@@ -863,8 +920,15 @@ def export_3slide_pptx(
         spec_tbl.rows[idx_l].height = Inches(4.42 * (weights[idx_l] / w_sum))
 
         c_k, c_v = spec_tbl.cell(idx_l, 0), spec_tbl.cell(idx_l, 1)
-        _style_cell(c_k, k_part.strip(), size=10.5, bold=True, color="475569", bg="FFFFFF", align=PP_ALIGN.LEFT, pad_lr=0.05, pad_tb=0.02, line_spacing=1.25)
-        _style_cell(c_v, v_part.strip(), size=10.5, bold=is_hl, color="B45309" if is_hl else "0F172A", bg="FFFFFF", align=PP_ALIGN.LEFT, pad_lr=0.06, pad_tb=0.02, line_spacing=1.25)
+        _style_cell(
+            c_k, k_part.strip(), size=10.5, bold=True, color="475569", bg="FFFFFF",
+            align=PP_ALIGN.LEFT, pad_lr=0.0, pad_tb=0.02, line_spacing=1.25,
+        )
+        _style_cell(
+            c_v, v_part.strip(), size=10.5, bold=is_hl,
+            color="B45309" if is_hl else "0F172A", bg="FFFFFF",
+            align=PP_ALIGN.LEFT, pad_lr=0.03, pad_tb=0.02, line_spacing=1.25,
+        )
         top_b = "1E3A5F" if idx_l == 0 else None
         bot_b = "CBD5E1" if idx_l == len(spec_lines) - 1 else "EFECE4"
         _set_cell_borders(c_k, top=top_b, bottom=bot_b)
@@ -875,6 +939,7 @@ def export_3slide_pptx(
     ftf.word_wrap = True
     ftf.margin_left = ftf.margin_right = ftf.margin_top = ftf.margin_bottom = Inches(0)
     fp = ftf.paragraphs[0]
+    fp.alignment = PP_ALIGN.LEFT
     fp.space_after = Pt(5)
     rf_cn = fp.add_run()
     rf_cn.text = "個案特色  "
@@ -889,25 +954,28 @@ def export_3slide_pptx(
     rf_en.font.bold = True
     rf_en.font.color.rgb = RGBColor(0xB8, 0x97, 0x58)
 
-    for line in (features_text or "待補齊").splitlines():
-        if line.strip():
-            p = ftf.add_paragraph()
-            p.line_spacing = 1.40
-            p.space_after = Pt(3)
-            r = p.add_run()
-            r.text = f"•  {line.strip()}"
-            r.font.name = "Microsoft JhengHei"
-            r.font.size = Pt(10.5)
-            r.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
+    feat_lines = [ln.strip() for ln in (features_text or "").splitlines() if ln.strip()]
+    while len(feat_lines) < 2:
+        feat_lines.append("待補齊")
+    for line in feat_lines[:2]:
+        p = ftf.add_paragraph()
+        p.alignment = PP_ALIGN.LEFT
+        p.line_spacing = 1.40
+        p.space_after = Pt(3)
+        r = p.add_run()
+        r.text = f"•  {line}"
+        r.font.name = "Microsoft JhengHei"
+        r.font.size = Pt(10.5)
+        r.font.color.rgb = RGBColor(0x64, 0x74, 0x8B) if line == "待補齊" else RGBColor(0x1E, 0x29, 0x3B)
 
     # ==========================================================
-    # 第 2 頁：原生可編輯銷控表（放大字級、嚴格置中對齊）
+    # 第 2 頁：原生可編輯銷控表（圖例移至 KPI 橫條右側，不重疊 1F）
     # ==========================================================
     s2 = prs.slides.add_slide(blank)
     add_header(s2, case_name)
 
     _add_rect_bar(s2, Inches(0.50), Inches(0.92), Inches(12.33), Inches(0.44), "1E3A5F")
-    kpi_bar = s2.shapes.add_textbox(Inches(0.68), Inches(0.92), Inches(11.97), Inches(0.44))
+    kpi_bar = s2.shapes.add_textbox(Inches(0.68), Inches(0.92), Inches(7.70), Inches(0.44))
     ktf = kpi_bar.text_frame
     ktf.vertical_anchor = MSO_ANCHOR.MIDDLE
     ktf.margin_left = ktf.margin_right = ktf.margin_top = ktf.margin_bottom = Inches(0)
@@ -919,6 +987,24 @@ def export_3slide_pptx(
     kr.font.size = Pt(12.5)
     kr.font.bold = True
     kr.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+
+    leg_bar = s2.shapes.add_textbox(Inches(8.42), Inches(0.92), Inches(4.28), Inches(0.44))
+    ltf2 = leg_bar.text_frame
+    ltf2.vertical_anchor = MSO_ANCHOR.MIDDLE
+    ltf2.margin_left = ltf2.margin_right = ltf2.margin_top = ltf2.margin_bottom = Inches(0)
+    lp = ltf2.paragraphs[0]
+    lp.alignment = PP_ALIGN.RIGHT
+    lr_red = lp.add_run()
+    lr_red.text = "紅字：115年成交"
+    lr_red.font.name = "Microsoft JhengHei"
+    lr_red.font.size = Pt(10.0)
+    lr_red.font.bold = True
+    lr_red.font.color.rgb = RGBColor(0xFE, 0xCA, 0xCA)
+    lr_mid = lp.add_run()
+    lr_mid.text = " ／ 黑字：114年成交（可編輯）"
+    lr_mid.font.name = "Microsoft JhengHei"
+    lr_mid.font.size = Pt(9.5)
+    lr_mid.font.color.rgb = RGBColor(0xE2, 0xE8, 0xF0)
 
     if matrix_df is not None and not matrix_df.empty:
         unit_cols = list(matrix_df.columns)
@@ -937,7 +1023,7 @@ def export_3slide_pptx(
             f_hdr, f_body = 6.0, 5.8
 
         tbl_left, tbl_top = Inches(0.35), Inches(1.44)
-        tbl_w, tbl_h = Inches(12.63), Inches(5.54)
+        tbl_w, tbl_h = Inches(12.63), Inches(5.72)
         tbl = s2.shapes.add_table(n_rows, n_cols, tbl_left, tbl_top, tbl_w, tbl_h).table
 
         floor_w = 0.90
@@ -987,20 +1073,8 @@ def export_3slide_pptx(
                 _set_cell_borders(cc, top="E2E8F0", bottom=bot_c, left="E2E8F0", right="E2E8F0")
             cur_r += 1
 
-    cap_box = s2.shapes.add_textbox(Inches(0.35), Inches(7.04), Inches(12.63), Inches(0.30))
-    ctf = cap_box.text_frame
-    ctf.vertical_anchor = MSO_ANCHOR.MIDDLE
-    ctf.margin_left = ctf.margin_right = ctf.margin_top = ctf.margin_bottom = Inches(0)
-    cp = ctf.paragraphs[0]
-    cp.alignment = PP_ALIGN.LEFT
-    cr = cp.add_run()
-    cr.text = "紅字：115年成交 ／ 黑字：114年成交（原生表格，可直接於 PowerPoint 點選修改）"
-    cr.font.name = "Microsoft JhengHei"
-    cr.font.size = Pt(9.5)
-    cr.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
-
     # ==========================================================
-    # 第 3 頁：結構表＋左下 2×2 分期卡＋右下洞察（放大字級、對齊）
+    # 第 3 頁：結構表＋實價登錄分析（含小結）＋洞察（單行對齊）
     # ==========================================================
     s3 = prs.slides.add_slide(blank)
     add_header(s3, case_name)
@@ -1081,18 +1155,27 @@ def export_3slide_pptx(
 
     bottom_top, bottom_h = Inches(4.24), Inches(2.90)
 
-    # 左下角：實價登錄分期分析（2×2）
+    # 左下角：實價登錄分析（標題旁顯示起算年月，2×2 + 每卡一句小結）
     left_x, left_w = Inches(0.50), Inches(6.05)
     sec_l = s3.shapes.add_textbox(left_x, bottom_top, left_w, Inches(0.32))
     ltf = sec_l.text_frame
     ltf.vertical_anchor = MSO_ANCHOR.MIDDLE
     ltf.margin_left = ltf.margin_right = ltf.margin_top = ltf.margin_bottom = Inches(0)
-    lr = ltf.paragraphs[0].add_run()
-    lr.text = "實價登錄分期分析"
+    lp_hdr = ltf.paragraphs[0]
+    lr = lp_hdr.add_run()
+    lr.text = "實價登錄分析"
     lr.font.name = "Microsoft JhengHei"
     lr.font.size = Pt(12.5)
     lr.font.bold = True
     lr.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
+
+    anchor_tag = period_rows[0].get("起算年月", "") if period_rows else ""
+    if anchor_tag:
+        lr_sub = lp_hdr.add_run()
+        lr_sub.text = f"（自 {anchor_tag} 首筆實登起算）"
+        lr_sub.font.name = "Microsoft JhengHei"
+        lr_sub.font.size = Pt(9.5)
+        lr_sub.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
 
     if period_rows:
         cw = (left_w - Inches(0.16)) / 2
@@ -1105,39 +1188,55 @@ def export_3slide_pptx(
             _add_rect_bar(s3, cx, cy, cw, ch, "FFFFFF", line_hex="E2E8F0")
             _add_rect_bar(s3, cx, cy, Inches(0.055), ch, accent_colors[i % len(accent_colors)])
 
-            box = s3.shapes.add_textbox(cx + Inches(0.16), cy + Inches(0.08), cw - Inches(0.26), ch - Inches(0.14))
+            box = s3.shapes.add_textbox(cx + Inches(0.16), cy + Inches(0.06), cw - Inches(0.24), ch - Inches(0.12))
             tf = box.text_frame
             tf.word_wrap = True
             tf.vertical_anchor = MSO_ANCHOR.MIDDLE
             tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = Inches(0)
 
             p0 = tf.paragraphs[0]
-            p0.space_after = Pt(2)
+            p0.space_after = Pt(1.5)
             r0 = p0.add_run()
             r0.text = f"{pr.get('期間', '')}  "
             r0.font.name = "Microsoft JhengHei"
-            r0.font.size = Pt(11.0)
+            r0.font.size = Pt(10.5)
             r0.font.bold = True
             r0.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
             r0s = p0.add_run()
             r0s.text = str(pr.get("平均單價(萬/坪)", "-"))
             r0s.font.name = "Microsoft JhengHei"
-            r0s.font.size = Pt(14.5)
+            r0s.font.size = Pt(13.5)
             r0s.font.bold = True
             r0s.font.color.rgb = RGBColor(0xB4, 0x53, 0x09)
+            if pr.get("起算年月"):
+                r0d = p0.add_run()
+                r0d.text = f"  ({pr.get('起算年月')}起)"
+                r0d.font.name = "Microsoft JhengHei"
+                r0d.font.size = Pt(8.5)
+                r0d.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
 
             p1 = tf.add_paragraph()
-            p1.line_spacing = 1.30
+            p1.line_spacing = 1.22
+            p1.space_after = Pt(2)
             r1 = p1.add_run()
             r1.text = (
-                f"狀態：{pr.get('狀態', '-')}｜筆數：{pr.get('成交筆數', '-')}\n"
-                f"主力：{pr.get('主力戶型', '-')}｜均坪：{pr.get('平均扣車位坪數', '-')}"
+                f"{pr.get('狀態', '-')}｜{pr.get('成交筆數', '-')}筆｜"
+                f"主力{pr.get('主力戶型', '-')}｜{pr.get('平均扣車位坪數', '-')}"
             )
             r1.font.name = "Microsoft JhengHei"
-            r1.font.size = Pt(9.5)
-            r1.font.color.rgb = RGBColor(0x33, 0x41, 0x55)
+            r1.font.size = Pt(9.0)
+            r1.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
 
-    # 右下角：銷售節奏與去化洞察
+            p2 = tf.add_paragraph()
+            p2.line_spacing = 1.20
+            r2 = p2.add_run()
+            r2.text = f"小結：{pr.get('小結', '待補充')}"
+            r2.font.name = "Microsoft JhengHei"
+            r2.font.size = Pt(9.2)
+            r2.font.bold = True
+            r2.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
+
+    # 右下角：銷售節奏與去化洞察（固定單行間距、不亂斷行）
     right_x, right_w = Inches(6.78), Inches(6.05)
     sec_r = s3.shapes.add_textbox(right_x, bottom_top, right_w, Inches(0.32))
     rtf = sec_r.text_frame
@@ -1153,34 +1252,39 @@ def export_3slide_pptx(
     _add_rect_bar(s3, right_x, bottom_top + Inches(0.36), right_w, bottom_h - Inches(0.36), "FFFFFF", line_hex="E2E8F0")
     _add_rect_bar(s3, right_x, bottom_top + Inches(0.36), right_w, Inches(0.05), "B89758")
 
-    ibox = s3.shapes.add_textbox(right_x + Inches(0.20), bottom_top + Inches(0.50), right_w - Inches(0.40), bottom_h - Inches(0.62))
+    ibox = s3.shapes.add_textbox(right_x + Inches(0.20), bottom_top + Inches(0.48), right_w - Inches(0.40), bottom_h - Inches(0.58))
     itf = ibox.text_frame
     itf.word_wrap = True
-    itf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    itf.vertical_anchor = MSO_ANCHOR.TOP
     itf.margin_left = itf.margin_right = itf.margin_top = itf.margin_bottom = Inches(0)
-    clean_insights = [re.sub(r"<[^>]+>", "", x).strip() for x in (pacing_insights or []) if str(x).strip()]
+    clean_insights = [
+        re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", str(x))).strip()
+        for x in (pacing_insights or [])
+        if str(x).strip()
+    ]
     for idx_i, txt in enumerate(clean_insights[:4]):
         p = itf.paragraphs[0] if idx_i == 0 else itf.add_paragraph()
-        p.line_spacing = 1.38
-        p.space_after = Pt(6)
+        p.alignment = PP_ALIGN.LEFT
+        p.line_spacing = 1.28
+        p.space_after = Pt(7)
         if "：" in txt:
             k_part, v_part = txt.split("：", 1)
             rk = p.add_run()
             rk.text = f"• {k_part}："
             rk.font.name = "Microsoft JhengHei"
-            rk.font.size = Pt(10.2)
+            rk.font.size = Pt(9.8)
             rk.font.bold = True
             rk.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
             rv = p.add_run()
             rv.text = v_part
             rv.font.name = "Microsoft JhengHei"
-            rv.font.size = Pt(10.0)
+            rv.font.size = Pt(9.6)
             rv.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
         else:
             r = p.add_run()
             r.text = f"• {txt}"
             r.font.name = "Microsoft JhengHei"
-            r.font.size = Pt(10.0)
+            r.font.size = Pt(9.6)
             r.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
 
     buf = io.BytesIO()
@@ -2412,10 +2516,26 @@ dist_label = "、".join(selected_dists) if selected_dists else "雙北全區"
 display_title = f"{dist_label}｜{deal_mode}全區總覽" if is_area_view else selected_case
 district = dist_label if is_area_view else (case_all["行政區"].iloc[0] if len(case_all) > 0 else "")
 
+unfiltered_case_df = get_unfiltered_case_df(
+    df_raw=df_raw,
+    deal_mode=deal_mode,
+    norm_case_name=norm_selected_case,
+    is_area_view=is_area_view,
+    selected_dists=selected_dists,
+    exclude_bad=exclude_bad,
+    exclude_special=exclude_special,
+)
+unfiltered_yms = (
+    sorted([y for y in unfiltered_case_df["交易年月"].dropna().unique() if "-" in y])
+    if not unfiltered_case_df.empty
+    else []
+)
+launch_first_ym = unfiltered_yms[0] if unfiltered_yms else first_ym
+
 unit_summary_df = build_unit_type_summary(case_df)
 fp_info = calc_floor_premium(case_df)
 pacing_insights = analyze_sales_pacing(case_df, unit_summary_df)
-period_rows = analyze_period_windows(case_df)
+period_rows = analyze_period_windows(case_df, anchor_df=unfiltered_case_df)
 
 spec, max_tf = build_spec_from_moi(case_df, district, first_ym, latest_ym) if not is_area_view else ({}, 0)
 backup_spec = lookup_176351_spec(presale_backup_df, norm_selected_case, district) if not is_area_view else {}
@@ -2483,7 +2603,9 @@ lic_done = ov.get("完工日期") or (
     (matched_lic.get("completion_date", "") if matched_lic and matched_lic.get("lic_type") == "使照" else "")
     or "待確認"
 )
-lic_launch = ov.get("推案時間") or (f"{first_ym.replace('-', '年')}月（依首筆實登）" if "-" in first_ym else "待確認")
+lic_launch = ov.get("推案時間") or (
+    f"{launch_first_ym.replace('-', '年')}月（依未篩首筆實登）" if "-" in launch_first_ym else "待確認"
+)
 lic_ratio = ov.get("公設比") or spec.get("實測公設比", "待確認")
 
 area_by_room = []
@@ -3067,17 +3189,26 @@ with tab_matrix:
         st.markdown(struct_html, unsafe_allow_html=True)
 
     if period_rows:
-        st.markdown("#### 實價登錄分期分析（第 1 個月 / 前 3 個月 / 前半年 / 1 年）")
+        anchor_ym_ui = period_rows[0].get("起算年月", "")
+        hdr_suffix = f"（自 {anchor_ym_ui} 首筆實登起算）" if anchor_ym_ui else ""
+        st.markdown(f"#### 實價登錄分析{hdr_suffix}（第 1 個月 / 前 3 個月 / 前半年 / 1 年）")
         p_cols = st.columns(4)
         for idx, pr in enumerate(period_rows[:4]):
+            start_tag = f" · {pr['起算年月']}起" if pr.get("起算年月") else ""
+            summary_txt = pr.get("小結", "")
             with p_cols[idx]:
                 with st.container(border=True):
-                    st.markdown(f"**{pr['期間']}**（{pr['狀態']}）")
+                    st.markdown(f"**{pr['期間']}**{start_tag}（{pr['狀態']}）")
                     st.caption(
                         f"成交筆數：{pr['成交筆數']}｜主力戶型：{pr['主力戶型']}  \n"
                         f"平均扣車位坪數：{pr['平均扣車位坪數']}  \n"
                         f"平均單價：{pr['平均單價(萬/坪)']}"
                     )
+                    if summary_txt:
+                        st.markdown(
+                            f"<span style='font-size:0.84rem;font-weight:700;color:{T['text']};'>小結：{summary_txt}</span>",
+                            unsafe_allow_html=True,
+                        )
 
     if pacing_insights:
         st.markdown(
