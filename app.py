@@ -96,6 +96,81 @@ MOI_URLS = [
     ("115S3", "https://plvr.land.moi.gov.tw/DownloadSeason?season=115S3&type=zip&fileName=lvr_landcsv.zip"),
 ]
 
+# --- Supabase REST 設定 ---
+SUPABASE_REST_URL = st.secrets.get(
+    "SUPABASE_REST_URL",
+    "https://iosspxwozxchvpvjxyug.supabase.co/rest/v1",
+).rstrip("/")
+SUPABASE_KEY = st.secrets.get(
+    "SUPABASE_KEY",
+    "sb_publishable_8Hnn_pmeNpXOylbikCJHCQ_JzDmj7U1",
+)
+
+
+def _sb_headers(prefer: str = ""):
+    headers = {
+        "apikey": SUPABASE_KEY,
+        "Authorization": f"Bearer {SUPABASE_KEY}",
+        "Content-Type": "application/json",
+    }
+    if prefer:
+        headers["Prefer"] = prefer
+    return headers
+
+
+def sb_fetch_kv_map(table: str, key_col: str, val_col: str, is_json: bool = True) -> dict:
+    if not SUPABASE_REST_URL or not SUPABASE_KEY:
+        return {}
+    try:
+        resp = requests.get(
+            f"{SUPABASE_REST_URL}/{table}",
+            params={"select": f"{key_col},{val_col}"},
+            headers=_sb_headers(),
+            timeout=12,
+        )
+        if resp.status_code != 200:
+            return {}
+        out = {}
+        for row in resp.json():
+            k = row.get(key_col)
+            if k:
+                out[str(k)] = row.get(val_col, {} if is_json else "")
+        return out
+    except Exception:
+        return {}
+
+
+def sb_upsert_rows(table: str, rows: list, on_conflict: str) -> bool:
+    if not SUPABASE_REST_URL or not SUPABASE_KEY or not rows:
+        return False
+    try:
+        resp = requests.post(
+            f"{SUPABASE_REST_URL}/{table}",
+            params={"on_conflict": on_conflict},
+            headers=_sb_headers("resolution=merge-duplicates,return=minimal"),
+            json=rows,
+            timeout=15,
+        )
+        return resp.status_code in (200, 201, 204)
+    except Exception:
+        return False
+
+
+def sb_insert_row(table: str, row: dict) -> bool:
+    if not SUPABASE_REST_URL or not SUPABASE_KEY or not row:
+        return False
+    try:
+        resp = requests.post(
+            f"{SUPABASE_REST_URL}/{table}",
+            headers=_sb_headers("return=minimal"),
+            json=row,
+            timeout=15,
+        )
+        return resp.status_code in (200, 201, 204)
+    except Exception:
+        return False
+
+
 # --- 5 種簡報版型主題定義 ---
 THEMES = {
     "建築簡報暖白風（現行）": {
@@ -434,6 +509,25 @@ def save_json_cache(path, data):
         pass
 
 
+def load_json_with_supabase(path, table, key_col, val_col, is_json=True):
+    local_data = load_json_cache(path)
+    remote_data = sb_fetch_kv_map(table, key_col, val_col, is_json=is_json)
+    if remote_data:
+        merged = dict(local_data)
+        merged.update(remote_data)
+        save_json_cache(path, merged)
+        return merged
+    return local_data
+
+
+def save_json_with_supabase(path, data, table, key_col, val_col):
+    save_json_cache(path, data)
+    if not isinstance(data, dict) or not data:
+        return
+    rows = [{key_col: str(k), val_col: v} for k, v in data.items()]
+    sb_upsert_rows(table, rows, key_col)
+
+
 def _in_gemini_cooldown():
     until_ts = st.session_state.get("gemini_cooldown_until", 0.0)
     return time.time() < until_ts
@@ -443,7 +537,7 @@ def _set_gemini_cooldown(seconds=AUTO_LOOKUP_COOLDOWN_SEC):
     st.session_state["gemini_cooldown_until"] = time.time() + seconds
 
 
-ALIAS_MAP = load_json_cache(ALIAS_MAP_FILE)
+ALIAS_MAP = load_json_with_supabase(ALIAS_MAP_FILE, "case_alias_map", "alias_key", "canonical_name", is_json=False)
 
 
 def normalize_case_name(name):
@@ -1638,6 +1732,7 @@ def save_and_diff_snapshot(combined_df):
         if new_cases:
             diff_msg += f"（例：{'、'.join(new_cases[:5])}）"
     save_json_cache(SNAPSHOT_FILE, cur)
+    sb_insert_row("sync_snapshots", {"snapshot": cur})
     return diff_msg
 
 
@@ -1736,7 +1831,7 @@ def ensure_case_enriched_for_export(
                 if v and (force or not str(cur_ov.get(k, "")).strip()):
                     cur_ov[k] = str(v).strip()
             spec_overrides[norm_case_key] = cur_ov
-            save_json_cache(SPEC_OVERRIDE_FILE, spec_overrides)
+            save_json_with_supabase(SPEC_OVERRIDE_FILE, spec_overrides, "case_spec_overrides", "case_key", "payload")
             messages.append("已自動補齊建案規格與特色。")
         time.sleep(0.4)
 
@@ -1750,7 +1845,7 @@ def ensure_case_enriched_for_export(
                 messages.append(f"自動查待售量略過：{err_rc}")
         elif found_rc:
             resale_cache[norm_case_key] = found_rc
-            save_json_cache(RESALE_CACHE_FILE, resale_cache)
+            save_json_with_supabase(RESALE_CACHE_FILE, resale_cache, "resale_count_cache", "case_key", "payload")
             messages.append("已自動更新 591／信義／永慶待售量。")
 
     return spec_overrides, resale_cache, messages
@@ -2055,7 +2150,7 @@ def match_license(case_name, district, addr, target_floor, lic_df, lic_map, manu
         if len(cand_f) == 1:
             matched = cand_f.iloc[0].to_dict()
             lic_map[norm_case] = str(matched.get("license_number", ""))
-            save_json_cache(LIC_MAP_FILE, lic_map)
+            save_json_with_supabase(LIC_MAP_FILE, lic_map, "license_map", "case_key", "license_no")
             return matched, cand_f, "auto_exact"
         if len(cand_f) > 1:
             return cand_f.iloc[0].to_dict(), cand_f, "multi"
@@ -2063,7 +2158,7 @@ def match_license(case_name, district, addr, target_floor, lic_df, lic_map, manu
     if len(cand_use) == 1:
         matched = cand_use.iloc[0].to_dict()
         lic_map[norm_case] = str(matched.get("license_number", ""))
-        save_json_cache(LIC_MAP_FILE, lic_map)
+        save_json_with_supabase(LIC_MAP_FILE, lic_map, "license_map", "case_key", "license_no")
         return matched, cand_use, "auto_road"
 
     return cand_use.iloc[0].to_dict(), cand_use.head(15), "multi"
@@ -2309,7 +2404,7 @@ def build_styled_excel(
         ("平均單價（扣車位）", f"{case_df['扣車位單價'].mean():.2f} 萬/坪" if len(case_df) > 0 else "-"),
         ("車位均價", f"{park_series.mean():.1f} 萬" if len(park_series) > 0 else "-"),
         ("三向對帳結果", "；".join(audit_issues) if audit_issues else "通過（無異常）"),
-        ("資料來源", "內政部實價登錄 + 176351 預售備查 + 雙北建照/使照 + 臺北地政雲/找房+ + 新北愛連網 + 158空間資訊網"),
+        ("資料來源", "內政部實價登錄 + 176351 預售備查 + 雙北建照/使照 + Supabase 閉環 + 臺北地政雲/找房+ + 新北愛連網 + 158空間資訊網"),
     ]
     for idx, (k, v) in enumerate(audit_rows, start=1):
         ws3.cell(row=idx, column=1, value=k).font = Font(name="Microsoft JhengHei", size=10, bold=True)
@@ -2421,7 +2516,7 @@ def match_resale_to_presale_case(combined_df):
     return combined_df, matched_cnt
 
 
-def fetch_moi_opendata():
+def fetch_moi_opendata(existing_df=None):
     dfs, ok_list, fail_list = [], [], []
     total_skipped = 0
     with requests.Session() as sess:
@@ -2455,7 +2550,9 @@ def fetch_moi_opendata():
     if fail_list:
         st.warning("未成功下載期別：" + "、".join(fail_list))
     if not dfs:
-        return pd.DataFrame()
+        return existing_df if (existing_df is not None and not existing_df.empty) else pd.DataFrame()
+    if existing_df is not None and not existing_df.empty:
+        dfs.insert(0, existing_df)
     combined = pd.concat(dfs, ignore_index=True)
     combined, resale_matched = match_resale_to_presale_case(combined)
     before_cnt = len(combined)
@@ -2478,7 +2575,7 @@ def fetch_moi_opendata():
 
 def run_full_sync(current_roc):
     with st.spinner("同步雙北預售＋成屋實登、176351 備查與建照使照中..."):
-        live = fetch_moi_opendata()
+        live = fetch_moi_opendata(existing_df=st.session_state.get("live_df"))
         if not live.empty:
             st.session_state["live_df"] = live
             st.success(f"實登更新：共 {len(live)} 筆")
@@ -2519,8 +2616,10 @@ for key, path in [
         except Exception:
             pass
 
-lic_map = load_json_cache(LIC_MAP_FILE)
-manual_lic_meta = load_json_cache(MANUAL_LIC_META_FILE)
+lic_map = load_json_with_supabase(LIC_MAP_FILE, "license_map", "case_key", "license_no", is_json=False)
+manual_lic_meta = load_json_with_supabase(MANUAL_LIC_META_FILE, "manual_license_meta", "case_key", "payload", is_json=True)
+spec_overrides = load_json_with_supabase(SPEC_OVERRIDE_FILE, "case_spec_overrides", "case_key", "payload", is_json=True)
+resale_cache = load_json_with_supabase(RESALE_CACHE_FILE, "resale_count_cache", "case_key", "payload", is_json=True)
 media_meta = load_json_cache(MEDIA_META_FILE)
 current_roc = datetime.now().year - 1911
 
@@ -2540,6 +2639,7 @@ with st.sidebar:
     st.divider()
     st.markdown("### 資料管理")
     st.caption("📄 PPT 匯出：純白極簡 3 頁版（免模板）")
+    st.caption(f"🗄️ Supabase 閉環：{'已連線' if SUPABASE_REST_URL and SUPABASE_KEY else '未設定'}")
 
     for label, path in [
         ("⚡ 實登快取", CACHE_FILE),
@@ -2555,6 +2655,16 @@ with st.sidebar:
     if st.button(f"🔄 一鍵同步雙北實登＋建照使照 (114–{current_roc}年)", use_container_width=True):
         run_full_sync(current_roc)
         st.rerun()
+
+    if st.button("☁️ 推送目前設定至 Supabase", use_container_width=True):
+        ok1 = sb_upsert_rows("case_spec_overrides", [{"case_key": k, "payload": v} for k, v in spec_overrides.items()], "case_key") if spec_overrides else True
+        ok2 = sb_upsert_rows("license_map", [{"case_key": k, "license_no": v} for k, v in lic_map.items()], "case_key") if lic_map else True
+        ok3 = sb_upsert_rows("manual_license_meta", [{"case_key": k, "payload": v} for k, v in manual_lic_meta.items()], "case_key") if manual_lic_meta else True
+        ok4 = sb_upsert_rows("resale_count_cache", [{"case_key": k, "payload": v} for k, v in resale_cache.items()], "case_key") if resale_cache else True
+        if ok1 and ok2 and ok3 and ok4:
+            st.success("已同步至 Supabase！")
+        else:
+            st.warning("部分資料表未同步，請確認 SQL 建表與 RLS 權限。")
 
     if st.button("🧹 清除舊地圖座標快取", use_container_width=True):
         if os.path.exists(GEO_CACHE_FILE):
@@ -2737,8 +2847,6 @@ matched_lic, cand_df, match_status = (
     else (None, pd.DataFrame(), "area")
 )
 audit_df, audit_issues = run_data_audit(case_df, backup_spec, matched_lic, max_tf) if not is_area_view else (case_df.copy(), [])
-resale_cache = load_json_cache(RESALE_CACHE_FILE)
-spec_overrides = load_json_cache(SPEC_OVERRIDE_FILE)
 
 auto_msgs = []
 if not is_area_view and auto_enrich_on_output:
@@ -3173,7 +3281,7 @@ with tab1:
                             clean_no = format_license_no(in_lic_no)
                             if clean_no:
                                 lic_map[norm_selected_case] = clean_no
-                                save_json_cache(LIC_MAP_FILE, lic_map)
+                                save_json_with_supabase(LIC_MAP_FILE, lic_map, "license_map", "case_key", "license_no")
                                 manual_lic_meta[norm_selected_case] = {
                                     "license_number": clean_no,
                                     "lic_type": in_lic_type,
@@ -3189,7 +3297,7 @@ with tab1:
                                     "coverage_far": in_far.strip(),
                                     "parking_count": in_park.strip(),
                                 }
-                                save_json_cache(MANUAL_LIC_META_FILE, manual_lic_meta)
+                                save_json_with_supabase(MANUAL_LIC_META_FILE, manual_lic_meta, "manual_license_meta", "case_key", "payload")
                                 st.success(f"已鎖定 {clean_no}！")
                                 st.rerun()
 
@@ -3204,7 +3312,7 @@ with tab1:
                         chosen = st.selectbox("選擇對應執照", list(opts.keys()), key=f"sel_lic_{norm_selected_case}")
                         if st.button("💾 鎖定此執照", key=f"btn_lic_{norm_selected_case}", use_container_width=True):
                             lic_map[norm_selected_case] = opts[chosen]
-                            save_json_cache(LIC_MAP_FILE, lic_map)
+                            save_json_with_supabase(LIC_MAP_FILE, lic_map, "license_map", "case_key", "license_no")
                             st.success("已鎖定！下次開啟自動帶出。")
                             st.rerun()
 
@@ -3273,7 +3381,7 @@ with tab1:
                                 "推案時間": e_launch,
                                 "個案特色": e_feat,
                             }
-                            save_json_cache(SPEC_OVERRIDE_FILE, spec_overrides)
+                            save_json_with_supabase(SPEC_OVERRIDE_FILE, spec_overrides, "case_spec_overrides", "case_key", "payload")
                             st.success("已儲存！")
                             st.rerun()
 
