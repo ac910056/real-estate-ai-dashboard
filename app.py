@@ -21,8 +21,12 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from streamlit_folium import st_folium
 
-# --- 網頁設定 ---
-st.set_page_config(page_title="甲桂林廣告雙北實登｜業主報告版", layout="wide")
+# --- 網頁設定（含專屬分頁圖示） ---
+st.set_page_config(
+    page_title="甲桂林廣告雙北實登｜業主報告版",
+    page_icon="🏛️",
+    layout="wide",
+)
 
 CACHE_FILE = "moi_dual_taipei_cache.pkl"
 NTPC_LIC_CACHE = "ntpc_licenses_cache.pkl"
@@ -222,9 +226,16 @@ banner_css = (
 
 st.markdown(f"""
 <style>
+    /* 隱藏 Streamlit 介面痕跡 */
+    #MainMenu {{ visibility: hidden; }}
+    footer {{ visibility: hidden; }}
+    [data-testid="stToolbar"] {{ visibility: hidden; height: 0%; position: fixed; }}
+    [data-testid="stDecoration"] {{ display: none; }}
+    [data-testid="stStatusWidget"] {{ visibility: hidden; }}
+
     .stApp {{ background-color: {T['app_bg']}; color: {T['text']}; font-family: {T['font_family']}; }}
     header[data-testid="stHeader"] {{ background: transparent; }}
-    .block-container {{ padding-top: 4.2rem; padding-bottom: 2.5rem; max-width: 1360px; }}
+    .block-container {{ padding-top: 2.2rem; padding-bottom: 2.5rem; max-width: 1360px; }}
 
     .brand-banner {{ {banner_css} }}
     .brand-title {{ font-size: 1.35rem; font-weight: 800; letter-spacing: 0.02em; margin: 0; color: {T['banner_fg'] if T['banner_bg'] else T['text']}; }}
@@ -461,7 +472,6 @@ def parse_floor_num(f_str):
 
 
 def build_unit_type_summary(case_df):
-    """建立戶型佔比總覽表（依房數分群）"""
     if case_df.empty or "格局" not in case_df.columns:
         return pd.DataFrame()
     tmp = case_df.copy()
@@ -486,7 +496,6 @@ def build_unit_type_summary(case_df):
 
 
 def calc_floor_premium(case_df):
-    """計算每層樓平均加價（線性斜率）與高低樓層價差"""
     if case_df.empty:
         return None
     tmp = case_df.copy()
@@ -513,7 +522,6 @@ def calc_floor_premium(case_df):
 
 
 def calc_absorption_and_supply(case_df, backup_spec, rc, avg_monthly_sales):
-    """計算實登去化率、剩餘戶數與中古轉售去化月數"""
     out = {}
     if backup_spec and backup_spec.get("棟戶規劃"):
         m = re.search(r"(\d+)", str(backup_spec["棟戶規劃"]))
@@ -1145,7 +1153,6 @@ def build_styled_excel(
         ws.column_dimensions[get_column_letter(idx + 2)].width = 12.5
     ws.freeze_panes = "B5"
 
-    # 戶型佔比總覽分頁（含實心藍色資料橫條）
     if unit_summary_df is not None and not unit_summary_df.empty:
         ws_u = wb.create_sheet("戶型佔比總覽")
         u_cols = list(unit_summary_df.columns)
@@ -1752,9 +1759,20 @@ with tab1:
                             sub = sub[~sub["備註"].astype(str).str.contains("露|特|裝", na=False)]
                         span = calc_months_span(sub["交易年月"])
                         pk_park = sub[sub["車位價(萬)"] > 0]["車位價(萬)"]
+                        sub_dist = sub["行政區"].iloc[0] if len(sub) > 0 else ""
+                        b_spec = lookup_176351_spec(presale_backup_df, name, sub_dist)
+                        ref_u_str, abs_rate_str = "-", "-"
+                        if b_spec and b_spec.get("棟戶規劃"):
+                            m_u = re.search(r"(\d+)", str(b_spec["棟戶規劃"]))
+                            if m_u and int(m_u.group(1)) > 0:
+                                ref_u = int(m_u.group(1))
+                                ref_u_str = f"{ref_u}戶"
+                                abs_rate_str = f"{min(round(len(sub) / ref_u * 100, 1), 100.0)}%"
                         pk_rows.append({
                             "建案名稱": name,
                             "成交筆數": len(sub),
+                            "備查戶數": ref_u_str,
+                            "實登去化率": abs_rate_str,
                             "平均單價(萬/坪)": round(sub["扣車位單價"].mean(), 2) if len(sub) > 0 else 0,
                             "單價區間": (
                                 f"{sub['扣車位單價'].min():.1f}–{sub['扣車位單價'].max():.1f}"
@@ -2105,6 +2123,13 @@ with tab1:
                         f"<span style='font-size:0.78rem;color:{T['muted']};'>｜黑字：114年成交｜已分棟上色</span>",
                         unsafe_allow_html=True,
                     )
+                matrix_mode = st.radio(
+                    "矩陣顯示數值",
+                    ["扣車位單價（萬/坪）", "成交總價（萬）"],
+                    horizontal=True,
+                    label_visibility="collapsed",
+                    key=f"matrix_mode_{deal_mode}_{norm_selected_case}",
+                )
                 if n_filtered > 0:
                     pivot_src = case_df.copy()
                     pivot_src["樓層數"] = pivot_src["樓層"].apply(parse_floor_num)
@@ -2163,7 +2188,11 @@ with tab1:
                                 row = sub.iloc[0]
                                 ym = str(row["交易年月"])
                                 cls = "price-2026" if ("2026" in ym or "115" in ym) else "price-old"
-                                html.append(f'<td class="{cls} {sep}">{row["扣車位單價"]:.2f}萬</td>')
+                                if matrix_mode == "成交總價（萬）":
+                                    cell_txt = f"{row['總價(萬)']:,.0f}萬"
+                                else:
+                                    cell_txt = f"{row['扣車位單價']:.2f}萬"
+                                html.append(f'<td class="{cls} {sep}">{cell_txt}</td>')
                             else:
                                 html.append(f'<td class="{sep}"></td>')
                         html.append("</tr>")
