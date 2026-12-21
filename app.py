@@ -345,28 +345,6 @@ banner_css = (
 
 st.markdown(f"""
 <style>
-    #MainMenu {{ visibility: hidden; }}
-    footer {{ visibility: hidden; }}
-    [data-testid="stToolbar"] {{ visibility: hidden; height: 0%; position: fixed; pointer-events: none; }}
-    [data-testid="stDecoration"] {{ display: none; }}
-    [data-testid="stStatusWidget"] {{ visibility: hidden; pointer-events: none; }}
-   header[data-testid="stHeader"] {{
-    background: transparent !important;
-    pointer-events: auto !important;
-    z-index: 999 !important;
-}}
-[data-testid="collapsedControl"],
-[data-testid="stSidebarCollapseButton"] {{
-    visibility: visible !important;
-    opacity: 1 !important;
-    pointer-events: auto !important;
-    z-index: 1001 !important;
-    background: #FFFFFF !important;
-    border: 1px solid #CBD5E1 !important;
-    border-radius: 8px !important;
-    color: #0F172A !important;
-}}
-
     .stApp {{ background-color: {T['app_bg']}; color: {T['text']}; font-family: {T['font_family']}; }}
     .block-container {{ padding: 1.8rem 1.8rem 1.8rem 1.8rem !important; max-width: 100% !important; }}
     div[data-testid="stVerticalBlock"] {{ gap: 0.6rem; }}
