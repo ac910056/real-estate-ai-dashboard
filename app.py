@@ -25,12 +25,12 @@ try:
     from pptx import Presentation
     from pptx.dml.color import RGBColor
     from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
-    from pptx.oxml.xmlchemy import OxmlElement
+    from pptx.oxml import parse_xml
     from pptx.util import Inches, Pt
 
     PPTX_AVAILABLE = True
 except ModuleNotFoundError:
-    Presentation = RGBColor = MSO_ANCHOR = PP_ALIGN = OxmlElement = Inches = Pt = None
+    Presentation = RGBColor = MSO_ANCHOR = PP_ALIGN = parse_xml = Inches = Pt = None
     PPTX_AVAILABLE = False
 
 # --- 網頁設定（含專屬分頁圖示） ---
@@ -685,9 +685,14 @@ def analyze_period_windows(case_df, anchor_df=None):
     return rows
 
 
+def _sanitize_hex(hex_color, default="1E293B"):
+    cleaned = re.sub(r"[^0-9A-Fa-f]", "", str(hex_color or ""))
+    return cleaned if len(cleaned) == 6 else default
+
+
 def _set_cell_bg(cell, hex_color):
     cell.fill.solid()
-    cell.fill.fore_color.rgb = RGBColor.from_string(hex_color.lstrip("#"))
+    cell.fill.fore_color.rgb = RGBColor.from_string(_sanitize_hex(hex_color, "FFFFFF"))
 
 
 def _style_cell(
@@ -705,12 +710,13 @@ def _style_cell(
 ):
     cell.text = ""
     cell.vertical_anchor = MSO_ANCHOR.MIDDLE
-    cell.margin_left = Inches(pad_lr)
-    cell.margin_right = Inches(pad_lr)
-    cell.margin_top = Inches(pad_tb)
-    cell.margin_bottom = Inches(pad_tb)
+    cell.margin_left = Inches(max(pad_lr, 0.0))
+    cell.margin_right = Inches(max(pad_lr, 0.0))
+    cell.margin_top = Inches(max(pad_tb, 0.0))
+    cell.margin_bottom = Inches(max(pad_tb, 0.0))
 
     lines = str(text).split("\n")
+    main_color = _sanitize_hex(color, "1E293B")
     for idx, line in enumerate(lines):
         p = cell.text_frame.paragraphs[0] if idx == 0 else cell.text_frame.add_paragraph()
         p.alignment = align if align is not None else PP_ALIGN.CENTER
@@ -720,45 +726,50 @@ def _style_cell(
         r = p.add_run()
         r.text = line
         r.font.name = font_name
-        r.font.size = Pt(size if idx == 0 else max(size - 1.0, 7.5))
+        r.font.size = Pt(max(size if idx == 0 else max(size - 1.0, 7.5), 5.5))
         r.font.bold = bold if idx == 0 else False
-        r.font.color.rgb = RGBColor.from_string(
-            (color if idx == 0 else "475569").lstrip("#")
-        )
+        r.font.color.rgb = RGBColor.from_string(main_color if idx == 0 else "475569")
     if bg:
         _set_cell_bg(cell, bg)
 
 
 def _set_cell_borders(cell, top=None, bottom=None, left=None, right=None):
-    """設定 PowerPoint 表格儲存格的單邊細線（顏色 hex；None 代表無框線）。"""
+    """以合法 OOXML 節點設定儲存格單邊框線，避免 PowerPoint 修復提示。"""
     tcPr = cell._tc.get_or_add_tcPr()
-    for tag, color in [("lnT", top), ("lnB", bottom), ("lnL", left), ("lnR", right)]:
+    for tag in ("lnL", "lnR", "lnT", "lnB"):
         existing = tcPr.find(f"{{http://schemas.openxmlformats.org/drawingml/2006/main}}{tag}")
         if existing is not None:
             tcPr.remove(existing)
-        ln = OxmlElement(f"a:{tag}")
-        if color:
-            ln.set("w", "6350")
-            ln.set("cap", "flat")
-            ln.set("cmpd", "sng")
-            ln.set("algn", "ctr")
-            solidFill = OxmlElement("a:solidFill")
-            srgbClr = OxmlElement("a:srgbClr")
-            srgbClr.set("val", color.lstrip("#"))
-            solidFill.append(srgbClr)
-            ln.append(solidFill)
+
+    def _ln(tag, hex_c):
+        if hex_c:
+            c = _sanitize_hex(hex_c, "CBD5E1")
+            xml = (
+                f'<a:{tag} xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+                f'w="6350" cap="flat" cmpd="sng">'
+                f'<a:solidFill><a:srgbClr val="{c}"/></a:solidFill>'
+                f"</a:{tag}>"
+            )
         else:
-            ln.set("w", "0")
-            ln.append(OxmlElement("a:noFill"))
-        tcPr.append(ln)
+            xml = (
+                f'<a:{tag} xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" w="0">'
+                f"<a:noFill/>"
+                f"</a:{tag}>"
+            )
+        return parse_xml(xml)
+
+    for tag, col in [("lnL", left), ("lnR", right), ("lnT", top), ("lnB", bottom)]:
+        tcPr.append(_ln(tag, col))
 
 
 def _add_rect_bar(slide, left, top, width, height, fill_hex, line_hex=None):
-    shape = slide.shapes.add_shape(1, left, top, width, height)
+    w = max(width, Inches(0.02))
+    h = max(height, Inches(0.02))
+    shape = slide.shapes.add_shape(1, left, top, w, h)
     shape.fill.solid()
-    shape.fill.fore_color.rgb = RGBColor.from_string(fill_hex.lstrip("#"))
+    shape.fill.fore_color.rgb = RGBColor.from_string(_sanitize_hex(fill_hex, "FFFFFF"))
     if line_hex:
-        shape.line.color.rgb = RGBColor.from_string(line_hex.lstrip("#"))
+        shape.line.color.rgb = RGBColor.from_string(_sanitize_hex(line_hex, "E2E8F0"))
         shape.line.width = Pt(0.75)
     else:
         shape.line.fill.background()
@@ -797,7 +808,7 @@ def export_3slide_pptx(
     def paint_bg(slide, hex_color="FFFFFF"):
         fill = slide.background.fill
         fill.solid()
-        fill.fore_color.rgb = RGBColor.from_string(hex_color)
+        fill.fore_color.rgb = RGBColor.from_string(_sanitize_hex(hex_color, "FFFFFF"))
 
     def add_header(slide, title_text, right_sub="MARKET OVERVIEW"):
         paint_bg(slide, "FFFFFF")
@@ -811,13 +822,12 @@ def export_3slide_pptx(
         p = tf.paragraphs[0]
         p.alignment = PP_ALIGN.LEFT
         r = p.add_run()
-        r.text = title_text
+        r.text = str(title_text or "未命名建案")
         r.font.name = FONT_CN
         r.font.size = Pt(25)
         r.font.bold = True
         r.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
 
-        # MARKET OVERVIEW 與左邊案名共用同一垂直中心線 (0.20 ~ 0.74)
         sub = slide.shapes.add_textbox(Inches(9.30), Inches(0.20), Inches(3.53), Inches(0.54))
         stf = sub.text_frame
         stf.vertical_anchor = MSO_ANCHOR.MIDDLE
@@ -859,7 +869,8 @@ def export_3slide_pptx(
     rh_en.font.color.rgb = RGBColor(0xB8, 0x97, 0x58)
 
     hl_keys = ("投資興建", "基地面積", "樓層規劃", "棟戶規劃", "坪數規劃", "成交價格", "推案時間")
-    n_specs = max(len(spec_lines), 1)
+    safe_specs = list(spec_lines) if spec_lines else ["建照/使照號碼：待確認"]
+    n_specs = len(safe_specs)
     spec_tbl_top = Inches(1.33)
     spec_tbl_h = Inches(4.42)
     spec_tbl = s1.shapes.add_table(n_specs, 2, text_x, spec_tbl_top, text_w, spec_tbl_h).table
@@ -868,14 +879,15 @@ def export_3slide_pptx(
     spec_tbl.columns[1].width = text_w - key_w
 
     weights = []
-    for line in spec_lines:
+    for line in safe_specs:
         v_part = line.split("：", 1)[1].strip() if "：" in line else line
         weights.append(1.65 if len(v_part) > 34 else (1.25 if len(v_part) > 22 else 1.0))
     w_sum = sum(weights) or 1.0
-    for idx_l, line in enumerate(spec_lines):
+    for idx_l, line in enumerate(safe_specs):
         k_part, v_part = line.split("：", 1) if "：" in line else (line, "")
         is_hl = any(k_part.startswith(k) for k in hl_keys)
-        spec_tbl.rows[idx_l].height = Inches(4.42 * (weights[idx_l] / w_sum))
+        row_h_1 = max(Inches(0.24), Inches(4.42 * (weights[idx_l] / w_sum)))
+        spec_tbl.rows[idx_l].height = row_h_1
 
         c_k, c_v = spec_tbl.cell(idx_l, 0), spec_tbl.cell(idx_l, 1)
         _style_cell(
@@ -888,7 +900,7 @@ def export_3slide_pptx(
             align=PP_ALIGN.LEFT, pad_lr=0.03, pad_tb=0.02, line_spacing=1.25,
         )
         top_b = "1E3A5F" if idx_l == 0 else None
-        bot_b = "CBD5E1" if idx_l == len(spec_lines) - 1 else "EFECE4"
+        bot_b = "CBD5E1" if idx_l == n_specs - 1 else "EFECE4"
         _set_cell_borders(c_k, top=top_b, bottom=bot_b)
         _set_cell_borders(c_v, top=top_b, bottom=bot_b)
 
@@ -933,16 +945,19 @@ def export_3slide_pptx(
 
     img_x, img_w = Inches(0.50), Inches(5.90)
     persp_y = Inches(0.95)
-    persp_h = spec_bottom - persp_y
+    persp_h = max(spec_bottom - persp_y, Inches(0.60))
     _add_rect_bar(s1, img_x, persp_y, img_w, persp_h, "FFFFFF", line_hex="E2E8F0")
     if perspective_path and os.path.exists(perspective_path):
-        s1.shapes.add_picture(
-            perspective_path,
-            img_x + Inches(0.04),
-            persp_y + Inches(0.04),
-            width=img_w - Inches(0.08),
-            height=persp_h - Inches(0.08),
-        )
+        try:
+            s1.shapes.add_picture(
+                perspective_path,
+                img_x + Inches(0.04),
+                persp_y + Inches(0.04),
+                width=max(img_w - Inches(0.08), Inches(0.50)),
+                height=max(persp_h - Inches(0.08), Inches(0.50)),
+            )
+        except Exception:
+            pass
     else:
         ph = s1.shapes.add_textbox(img_x, persp_y, img_w, persp_h)
         phtf = ph.text_frame
@@ -956,16 +971,19 @@ def export_3slide_pptx(
         pr.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
 
     map_y = feat_top
-    map_h = feat_bottom - map_y
+    map_h = max(feat_bottom - map_y, Inches(0.50))
     _add_rect_bar(s1, img_x, map_y, img_w, map_h, "FFFFFF", line_hex="E2E8F0")
     if map_path and os.path.exists(map_path):
-        s1.shapes.add_picture(
-            map_path,
-            img_x + Inches(0.04),
-            map_y + Inches(0.04),
-            width=img_w - Inches(0.08),
-            height=map_h - Inches(0.08),
-        )
+        try:
+            s1.shapes.add_picture(
+                map_path,
+                img_x + Inches(0.04),
+                map_y + Inches(0.04),
+                width=max(img_w - Inches(0.08), Inches(0.50)),
+                height=max(map_h - Inches(0.08), Inches(0.40)),
+            )
+        except Exception:
+            pass
     else:
         ph2 = s1.shapes.add_textbox(img_x, map_y, img_w, map_h)
         phtf2 = ph2.text_frame
@@ -1041,10 +1059,14 @@ def export_3slide_pptx(
         tbl = s2.shapes.add_table(n_rows, n_cols, tbl_left, tbl_top, tbl_w, tbl_h).table
 
         floor_w = 0.90
-        unit_w = (12.63 - floor_w) / max(len(unit_cols), 1)
+        unit_w = max((12.63 - floor_w) / max(len(unit_cols), 1), 0.28)
         tbl.columns[0].width = Inches(floor_w)
         for ci in range(1, n_cols):
             tbl.columns[ci].width = Inches(unit_w)
+
+        row_h_2 = max(Inches(0.20), tbl_h / max(n_rows, 1))
+        for ri in range(n_rows):
+            tbl.rows[ri].height = row_h_2
 
         _style_cell(tbl.cell(0, 0), "樓層＼戶別", size=f_hdr, bold=True, color="0F172A", bg="F4F5F7", pad_lr=0.02, pad_tb=0.02)
         _set_cell_borders(tbl.cell(0, 0), top="CBD5E1", bottom="CBD5E1", left="CBD5E1", right="CBD5E1")
@@ -1113,12 +1135,14 @@ def export_3slide_pptx(
         tbl_left, tbl_top = Inches(0.50), Inches(1.26)
         tbl_w = Inches(12.33)
         target_tbl_h = Inches(3.05)
-        row_h = min(Inches(0.62), target_tbl_h / max(tbl_rows, 1))
+        row_h = max(Inches(0.34), min(Inches(0.62), target_tbl_h / max(tbl_rows, 1)))
         tbl_s = s3.shapes.add_table(tbl_rows, 7, tbl_left, tbl_top, tbl_w, row_h * tbl_rows).table
 
         col_widths = [1.55, 2.50, 1.90, 1.90, 1.80, 1.34, 1.34]
         for idx_w, cw in enumerate(col_widths):
             tbl_s.columns[idx_w].width = Inches(cw)
+        for ri in range(tbl_rows):
+            tbl_s.rows[ri].height = row_h
 
         headers = ["戶型分類", "佔比進度條", "平均單價\n(不含車位)", "平均總價\n(含車位)", "平均坪數\n(扣車位)", "成交筆數", "成交佔比"]
         for c_i, h_txt in enumerate(headers):
@@ -1171,7 +1195,6 @@ def export_3slide_pptx(
 
     bottom_top, bottom_h = Inches(4.50), Inches(2.68)
 
-    # 左下角：實價登錄分析（2×2 + 精簡單行小結）
     left_x, left_w = Inches(0.50), Inches(6.05)
     sec_l = s3.shapes.add_textbox(left_x, bottom_top, left_w, Inches(0.32))
     ltf = sec_l.text_frame
@@ -1252,7 +1275,6 @@ def export_3slide_pptx(
             r2.font.bold = True
             r2.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
 
-    # 右下角：銷售節奏與去化洞察（標題大、內文小、整體字級放大）
     right_x, right_w = Inches(6.78), Inches(6.05)
     sec_r = s3.shapes.add_textbox(right_x, bottom_top, right_w, Inches(0.32))
     rtf = sec_r.text_frame
@@ -2060,7 +2082,7 @@ def build_styled_excel(
         )
     for idx, u in enumerate(units):
         col = idx + 2
-        fill_bldg = PatternFill("solid", fgColor=bldg_color_map[bldg_groups[idx]].lstrip("#"))
+        fill_bldg = PatternFill("solid", fgColor=_sanitize_hex(bldg_color_map[bldg_groups[idx]], "F4F5F7"))
         is_sep = idx > 0 and bldg_groups[idx] != bldg_groups[idx - 1]
         is_last = idx == len(units) - 1
         sub_u = pivot_src[pivot_src["橫軸戶別"] == u]
