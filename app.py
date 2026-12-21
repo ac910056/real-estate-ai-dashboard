@@ -763,9 +763,9 @@ def _set_cell_borders(cell, top=None, bottom=None, left=None, right=None):
 
 
 def _add_rect_bar(slide, left, top, width, height, fill_hex, line_hex=None):
-    w = max(width, Inches(0.02))
-    h = max(height, Inches(0.02))
-    shape = slide.shapes.add_shape(1, left, top, w, h)
+    w = max(int(width), int(Inches(0.02)))
+    h = max(int(height), int(Inches(0.02)))
+    shape = slide.shapes.add_shape(1, int(left), int(top), w, h)
     shape.fill.solid()
     shape.fill.fore_color.rgb = RGBColor.from_string(_sanitize_hex(fill_hex, "FFFFFF"))
     if line_hex:
@@ -886,7 +886,7 @@ def export_3slide_pptx(
     for idx_l, line in enumerate(safe_specs):
         k_part, v_part = line.split("：", 1) if "：" in line else (line, "")
         is_hl = any(k_part.startswith(k) for k in hl_keys)
-        row_h_1 = max(Inches(0.24), Inches(4.42 * (weights[idx_l] / w_sum)))
+        row_h_1 = max(int(Inches(0.24)), int(spec_tbl_h * (weights[idx_l] / w_sum)))
         spec_tbl.rows[idx_l].height = row_h_1
 
         c_k, c_v = spec_tbl.cell(idx_l, 0), spec_tbl.cell(idx_l, 1)
@@ -953,8 +953,8 @@ def export_3slide_pptx(
                 perspective_path,
                 img_x + Inches(0.04),
                 persp_y + Inches(0.04),
-                width=max(img_w - Inches(0.08), Inches(0.50)),
-                height=max(persp_h - Inches(0.08), Inches(0.50)),
+                width=max(int(img_w - Inches(0.08)), int(Inches(0.50))),
+                height=max(int(persp_h - Inches(0.08)), int(Inches(0.50))),
             )
         except Exception:
             pass
@@ -979,8 +979,8 @@ def export_3slide_pptx(
                 map_path,
                 img_x + Inches(0.04),
                 map_y + Inches(0.04),
-                width=max(img_w - Inches(0.08), Inches(0.50)),
-                height=max(map_h - Inches(0.08), Inches(0.40)),
+                width=max(int(img_w - Inches(0.08)), int(Inches(0.50))),
+                height=max(int(map_h - Inches(0.08)), int(Inches(0.40))),
             )
         except Exception:
             pass
@@ -1058,13 +1058,13 @@ def export_3slide_pptx(
         tbl_w, tbl_h = Inches(12.63), Inches(5.72)
         tbl = s2.shapes.add_table(n_rows, n_cols, tbl_left, tbl_top, tbl_w, tbl_h).table
 
-        floor_w = 0.90
-        unit_w = max((12.63 - floor_w) / max(len(unit_cols), 1), 0.28)
-        tbl.columns[0].width = Inches(floor_w)
+        floor_w = Inches(0.90)
+        unit_w = max(int((tbl_w - floor_w) / max(len(unit_cols), 1)), int(Inches(0.28)))
+        tbl.columns[0].width = floor_w
         for ci in range(1, n_cols):
-            tbl.columns[ci].width = Inches(unit_w)
+            tbl.columns[ci].width = unit_w
 
-        row_h_2 = max(Inches(0.20), tbl_h / max(n_rows, 1))
+        row_h_2 = max(int(Inches(0.20)), int(tbl_h / max(n_rows, 1)))
         for ri in range(n_rows):
             tbl.rows[ri].height = row_h_2
 
@@ -1135,7 +1135,7 @@ def export_3slide_pptx(
         tbl_left, tbl_top = Inches(0.50), Inches(1.26)
         tbl_w = Inches(12.33)
         target_tbl_h = Inches(3.05)
-        row_h = max(Inches(0.34), min(Inches(0.62), target_tbl_h / max(tbl_rows, 1)))
+        row_h = max(int(Inches(0.34)), min(int(Inches(0.62)), int(target_tbl_h / max(tbl_rows, 1))))
         tbl_s = s3.shapes.add_table(tbl_rows, 7, tbl_left, tbl_top, tbl_w, row_h * tbl_rows).table
 
         col_widths = [1.55, 2.50, 1.90, 1.90, 1.80, 1.34, 1.34]
