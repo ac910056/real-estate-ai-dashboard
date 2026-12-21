@@ -45,6 +45,7 @@ NTPC_LIC_CACHE = "ntpc_licenses_cache.pkl"
 TPE_LIC_CACHE = "tpe_licenses_cache.pkl"
 PRESALE_BACKUP_CACHE = "presale_backup_cache.pkl"
 LIC_MAP_FILE = "license_map.json"
+MANUAL_LIC_META_FILE = "manual_license_meta.json"
 GEO_CACHE_FILE = "geo_cache.json"
 SPEC_OVERRIDE_FILE = "case_spec_overrides.json"
 RESALE_CACHE_FILE = "resale_count_cache.json"
@@ -276,9 +277,37 @@ st.markdown(f"""
     .mini-val {{ font-size: 1.22rem; font-weight: 800; color: {T['text']}; }}
     .mini-unit {{ font-size: 0.84rem; font-weight: 500; color: {T['muted']}; margin-left: 3px; }}
 
+    .intel-panel {{
+        background: {T['card_bg']}; border: 1px solid {T['border']}; border-radius: {T['radius']};
+        padding: 18px 22px; box-shadow: {T['shadow']}; margin-top: 4px;
+    }}
+    .intel-head {{ display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }}
+    .intel-title {{ font-size: 1.12rem; font-weight: 800; color: {T['text']}; }}
+    .intel-sub {{ font-size: 0.84rem; color: {T['muted']}; }}
+    .intel-badge {{
+        background: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE;
+        font-size: 0.82rem; font-weight: 800; padding: 4px 12px; border-radius: 999px;
+    }}
+    .intel-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }}
+    .intel-card {{
+        background: {T['chip_bg']}; border: 1px solid {T['border']};
+        border-radius: { '0px' if T['radius']=='0px' else '12px' }; padding: 14px 16px;
+    }}
+    .intel-k {{ font-size: 0.82rem; color: {T['muted']}; font-weight: 700; }}
+    .intel-v {{ font-size: 1.15rem; font-weight: 800; color: {T['text']}; margin-top: 6px; line-height: 1.3; }}
+    .intel-d {{ font-size: 0.80rem; color: {T['muted']}; margin-top: 4px; }}
+
+    .lic-grid {{ display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin: 8px 0 12px 0; }}
+    .lic-card {{
+        background: {T['chip_bg']}; border: 1px solid {T['border']};
+        border-radius: { '0px' if T['radius']=='0px' else '10px' }; padding: 11px 14px;
+    }}
+    .lic-k {{ font-size: 0.76rem; color: {T['muted']}; font-weight: 700; }}
+    .lic-v {{ font-size: 0.96rem; font-weight: 800; color: {T['text']}; margin-top: 3px; }}
+
     .spec-section-title {{
         font-size: 0.98rem; font-weight: 800; color: {T['spec_title']};
-        margin: 6px 0 4px 0; display: flex; align-items: center; gap: 6px;
+        margin: 8px 0 4px 0; display: flex; align-items: center; gap: 6px;
     }}
     .spec-list {{ font-size: 0.86rem; line-height: 1.68; margin: 0 0 8px 0; }}
     .spec-row {{ margin: 1px 0; color: {T['text']}; font-weight: 500; }}
@@ -1480,6 +1509,43 @@ def calc_floor_premium(case_df):
         "low_avg": round(low_avg, 2) if pd.notna(low_avg) else 0.0,
         "high_avg": round(high_avg, 2) if pd.notna(high_avg) else 0.0,
         "spread_pct": round(spread_pct, 1),
+        "low_floor": int(q25),
+        "high_floor": int(q75),
+    }
+
+
+def calc_market_reading(df_mode_all, case_df, norm_case_name, district, latest_ym):
+    if df_mode_all.empty or case_df.empty:
+        return {}
+    proj_stats = (
+        df_mode_all.groupby("建案名稱", as_index=False)
+        .agg(行政區=("行政區", "first"), 均價=("扣車位單價", "mean"), 筆數=("門牌", "count"))
+    )
+    case_avg = float(case_df["扣車位單價"].mean())
+    dist_stats = proj_stats[proj_stats["行政區"] == district].sort_values("均價", ascending=False).reset_index(drop=True)
+    rank_str = "-"
+    dist_diff_str = "-"
+    if not dist_stats.empty:
+        total_in_dist = len(dist_stats)
+        hit = dist_stats[dist_stats["建案名稱"] == norm_case_name]
+        if not hit.empty:
+            rank = int(hit.index[0]) + 1
+            rank_str = f"第 {rank} / {total_in_dist}"
+        dist_avg = float(dist_stats["均價"].mean())
+        if dist_avg > 0:
+            diff_pct = (case_avg / dist_avg - 1) * 100
+            direction = "高於" if diff_pct >= 0 else "低於"
+            dist_diff_str = f"{direction}區域均價 {abs(diff_pct):.1f}%"
+
+    addr_txt = str(case_df["門牌"].dropna().astype(str).mode().iloc[0]) if not case_df["門牌"].dropna().empty else ""
+    m_seg = re.search(r"([^\s市縣區鄉鎮]{2,6}(?:段|重劃區))", addr_txt)
+    seg_str = f"{m_seg.group(1)}比對" if m_seg else "同區案群比對"
+    return {
+        "dist_diff": dist_diff_str,
+        "rank": rank_str,
+        "seg": seg_str,
+        "freshness": f"更新至 {latest_ym.replace('-', '/')}",
+        "count_note": f"{len(case_df)} 筆成交紀錄可供比較",
     }
 
 
@@ -1838,6 +1904,7 @@ def _normalize_license_row(rec):
     return {
         "license_number": lic_no,
         "lic_type": "使照" if usage_lic else "建照",
+        "issue_date": rec.get("completion_date") or rec.get("date_licensing") or rec.get("發照日期") or rec.get("竣工日期") or "",
         "proprietor": rec.get("proprietor") or rec.get("起造人") or rec.get("起造人名稱") or "",
         "architect": rec.get("architect") or rec.get("建築師") or rec.get("設計人") or rec.get("建築師事務所") or "",
         "contractor": rec.get("contractor") or rec.get("營造公司") or rec.get("承造人") or rec.get("營造廠") or "",
@@ -1849,11 +1916,23 @@ def _normalize_license_row(rec):
         "completion_date": rec.get("completion_date") or rec.get("竣工日期") or (rec.get("date_licensing") if usage_lic else "") or "",
         "number_of_stories": above_f,
         "floor_plan": format_floor_plan(above_f, below_f),
+        "height": rec.get("height") or rec.get("建築物高度") or "",
+        "floor_area": rec.get("floor_area") or rec.get("總樓地板面積") or "",
+        "coverage_far": rec.get("coverage_far") or rec.get("建蔽率/容積率") or "",
+        "parking_count": rec.get("parking_count") or rec.get("停車位數") or "",
+        "cost": rec.get("cost") or rec.get("工程造價") or "",
     }
 
 
-def fetch_ntpc_licenses():
-    all_rows = []
+def fetch_ntpc_licenses(existing_df=None, focus_districts=None):
+    """分批增量同步新北建照快取（保留既有快取、支援焦點行政區優先）。"""
+    rows_by_lic = {}
+    if existing_df is not None and not existing_df.empty and "license_number" in existing_df.columns:
+        for _, r in existing_df.iterrows():
+            k = str(r.get("license_number", "")).strip()
+            if k:
+                rows_by_lic[k] = r.to_dict()
+
     with requests.Session() as s:
         for page in range(5):
             url = (
@@ -1869,14 +1948,15 @@ def fetch_ntpc_licenses():
                     for r in chunk:
                         norm = _normalize_license_row(r)
                         if norm:
-                            all_rows.append(norm)
+                            rows_by_lic[norm["license_number"]] = norm
                     if len(chunk) < 2000:
                         break
                 else:
                     break
             except Exception:
                 break
-    df_lic = pd.DataFrame(all_rows)
+
+    df_lic = pd.DataFrame(list(rows_by_lic.values()))
     if not df_lic.empty:
         df_lic = df_lic.drop_duplicates(subset=["license_number"])
         try:
@@ -1886,8 +1966,14 @@ def fetch_ntpc_licenses():
     return df_lic
 
 
-def fetch_tpe_licenses():
-    rows = []
+def fetch_tpe_licenses(existing_df=None):
+    rows_by_lic = {}
+    if existing_df is not None and not existing_df.empty and "license_number" in existing_df.columns:
+        for _, r in existing_df.iterrows():
+            k = str(r.get("license_number", "")).strip()
+            if k:
+                rows_by_lic[k] = r.to_dict()
+
     headers = {"User-Agent": "Mozilla/5.0"}
     for _label, url in TPE_LIC_URLS:
         try:
@@ -1900,10 +1986,10 @@ def fetch_tpe_licenses():
                     rec = {child.tag.split("}")[-1].strip(): (child.text or "").strip() for child in item}
                     norm = _normalize_license_row(rec)
                     if norm:
-                        rows.append(norm)
+                        rows_by_lic[norm["license_number"]] = norm
         except Exception:
             continue
-    df_tpe = pd.DataFrame(rows)
+    df_tpe = pd.DataFrame(list(rows_by_lic.values()))
     if not df_tpe.empty:
         df_tpe = df_tpe.drop_duplicates(subset=["license_number"])
         try:
@@ -1913,33 +1999,47 @@ def fetch_tpe_licenses():
     return df_tpe
 
 
-def match_license(case_name, district, addr, target_floor, lic_df, lic_map):
-    if lic_df.empty:
-        return None, pd.DataFrame(), "no_data"
+def match_license(case_name, district, addr, target_floor, lic_df, lic_map, manual_meta=None):
     norm_case = normalize_case_name(case_name)
     saved_no = lic_map.get(norm_case) or lic_map.get(case_name)
-    if saved_no:
+
+    if lic_df is not None and not lic_df.empty and saved_no:
         exact = lic_df[lic_df["license_number"].astype(str) == str(saved_no)]
         if len(exact) > 0:
             return exact.iloc[0].to_dict(), exact, "locked"
+
+    if manual_meta and norm_case in manual_meta:
+        m_rec = dict(manual_meta[norm_case])
+        if m_rec.get("license_number"):
+            return m_rec, pd.DataFrame([m_rec]), "manual_locked"
+
+    if lic_df is None or lic_df.empty:
+        return None, pd.DataFrame(), "no_data"
     if not addr:
         return None, pd.DataFrame(), "no_addr"
-    dist_short = district.replace("新北市", "").replace("台北市", "").replace("臺北市", "").strip()
-    m_road = re.search(r"([^\s市縣區鄉鎮]{2,6}(?:路|街|大道|段))", str(addr))
+
+    dist_short = re.sub(r"^(新北市|台北市|臺北市)", "", str(district or "")).strip()
+    m_road = re.search(r"([^\s市縣區鄉鎮]{2,8}(?:路|街|大道|段|重劃區))", str(addr))
     if not m_road:
         return None, pd.DataFrame(), "no_keyword"
     kw = m_road.group(1)
-    cand = lic_df[lic_df["building_site"].astype(str).str.contains(kw, na=False)]
+
+    cand = lic_df[lic_df["building_site"].astype(str).str.contains(re.escape(kw), na=False)]
     if dist_short:
-        cand_dist = cand[cand["building_site"].astype(str).str.contains(dist_short, na=False)]
-        if len(cand_dist) > 0:
+        cand_dist = cand[cand["building_site"].astype(str).str.contains(re.escape(dist_short), na=False)]
+        if not cand_dist.empty:
             cand = cand_dist
-    if len(cand) == 0:
+    if cand.empty:
         return None, pd.DataFrame(), "not_found"
+
+    # 雙軌比對：優先使用照，找不到則保留建照（不直接丟掉）
     if "lic_type" in cand.columns and (cand["lic_type"] == "使照").any():
-        cand = cand[cand["lic_type"] == "使照"]
-    if target_floor > 0 and "number_of_stories" in cand.columns:
-        cand_f = cand[cand["number_of_stories"].apply(parse_floor_num) == target_floor]
+        cand_use = cand[cand["lic_type"] == "使照"]
+    else:
+        cand_use = cand
+
+    if target_floor > 0 and "number_of_stories" in cand_use.columns:
+        cand_f = cand_use[cand_use["number_of_stories"].apply(parse_floor_num) == target_floor]
         if len(cand_f) == 1:
             matched = cand_f.iloc[0].to_dict()
             lic_map[norm_case] = str(matched.get("license_number", ""))
@@ -1947,12 +2047,14 @@ def match_license(case_name, district, addr, target_floor, lic_df, lic_map):
             return matched, cand_f, "auto_exact"
         if len(cand_f) > 1:
             return cand_f.iloc[0].to_dict(), cand_f, "multi"
-    if len(cand) == 1:
-        matched = cand.iloc[0].to_dict()
+
+    if len(cand_use) == 1:
+        matched = cand_use.iloc[0].to_dict()
         lic_map[norm_case] = str(matched.get("license_number", ""))
         save_json_cache(LIC_MAP_FILE, lic_map)
-        return matched, cand, "auto_road"
-    return cand.iloc[0].to_dict(), cand.head(15), "multi"
+        return matched, cand_use, "auto_road"
+
+    return cand_use.iloc[0].to_dict(), cand_use.head(15), "multi"
 
 
 @st.cache_data(ttl=600)
@@ -1987,7 +2089,7 @@ def build_spec_from_moi(case_df, district, first_ym, latest_ym):
     net_areas = case_df["建坪"] - case_df.get("車位坪", 0)
     net_areas = net_areas[net_areas > 0]
     area_plan = f"{net_areas.min():.1f} – {net_areas.max():.1f} 坪" if len(net_areas) > 0 else "-"
-    public_ratio_str = "待確認"
+    public_ratio_str = "實登反推待確認"
     if "公設比(%)" in case_df.columns:
         pr = pd.to_numeric(case_df["公設比(%)"], errors="coerce")
         pr = pr[(pr > 15) & (pr < 55)]
@@ -2002,7 +2104,7 @@ def build_spec_from_moi(case_df, district, first_ym, latest_ym):
         "基地位置": base_loc,
         "行政區": district,
         "推案時間": f"{first_ym} ～ {latest_ym}",
-        "樓層規劃": f"{max_total_floor}F" if max_total_floor > 0 else "待確認",
+        "樓層規劃": f"{max_total_floor}F" if max_total_floor > 0 else "依實登最高樓",
         "棟戶規劃": f"實登已揭露 {len(case_df)} 戶",
         "坪數規劃": area_plan,
         "實測公設比": public_ratio_str,
@@ -2358,6 +2460,7 @@ for key, path in [
             pass
 
 lic_map = load_json_cache(LIC_MAP_FILE)
+manual_lic_meta = load_json_cache(MANUAL_LIC_META_FILE)
 media_meta = load_json_cache(MEDIA_META_FILE)
 current_roc = datetime.now().year - 1911
 
@@ -2405,17 +2508,17 @@ with st.sidebar:
             else:
                 st.caption(f"※ 176351 備查暫未更新（{backup_msg}）")
 
-            ntpc_df = fetch_ntpc_licenses()
+            ntpc_df = fetch_ntpc_licenses(existing_df=st.session_state.get("ntpc_lic_df"))
             if not ntpc_df.empty:
                 st.session_state["ntpc_lic_df"] = ntpc_df
-                st.success(f"新北建照更新：共 {len(ntpc_df)} 筆")
+                st.success(f"新北建照快取累積：共 {len(ntpc_df)} 筆")
             else:
                 st.warning("新北建照 API 暫無回傳資料，保留既有快取。")
 
-            tpe_df = fetch_tpe_licenses()
+            tpe_df = fetch_tpe_licenses(existing_df=st.session_state.get("tpe_lic_df"))
             if not tpe_df.empty:
                 st.session_state["tpe_lic_df"] = tpe_df
-                st.success(f"台北建照/使照更新：共 {len(tpe_df)} 筆")
+                st.success(f"台北建照/使照快取累積：共 {len(tpe_df)} 筆")
             else:
                 st.caption("※ 台北建照/使照 XML 目前無回傳。")
 
@@ -2575,11 +2678,18 @@ fp_info = calc_floor_premium(case_df)
 pacing_insights = analyze_sales_pacing(case_df, unit_summary_df)
 period_rows = analyze_period_windows(case_df, anchor_df=unfiltered_case_df)
 
+df_mode_all = df_raw[df_raw["交易類型"] == deal_mode].copy()
+df_mode_all["建案名稱"] = df_mode_all["建案名稱"].apply(normalize_case_name)
+market_reading = calc_market_reading(df_mode_all, case_df, norm_selected_case, district, latest_ym) if not is_area_view else {}
+
 spec, max_tf = build_spec_from_moi(case_df, district, first_ym, latest_ym) if not is_area_view else ({}, 0)
 backup_spec = lookup_176351_spec(presale_backup_df, norm_selected_case, district) if not is_area_view else {}
 is_tpe = "台北" in district or "臺北" in district
 matched_lic, cand_df, match_status = (
-    match_license(norm_selected_case, district, spec.get("基地位置", ""), max_tf, tpe_lic_df if is_tpe else ntpc_lic_df, lic_map)
+    match_license(
+        norm_selected_case, district, spec.get("基地位置", ""), max_tf,
+        tpe_lic_df if is_tpe else ntpc_lic_df, lic_map, manual_meta=manual_lic_meta,
+    )
     if not is_area_view
     else (None, pd.DataFrame(), "area")
 )
@@ -2608,6 +2718,7 @@ map_img_path = (
     else None
 )
 
+# 4 層自動補齊順序：執照 → 176351 備查 → 實登反推 → AI/人工覆寫
 lic_no = format_license_no(
     (matched_lic.get("license_number", "") if matched_lic else "")
     or backup_spec.get("建照/使照號碼", "")
@@ -2617,34 +2728,34 @@ lic_prop = (
     (matched_lic.get("proprietor", "") if matched_lic else "")
     or backup_spec.get("投資興建", "")
     or ov.get("投資興建", "")
-    or "待確認"
+    or "待補齊"
 )
-lic_zone = (matched_lic.get("land_use_zoning", "") if matched_lic else "") or ov.get("使用分區", "") or "待確認"
+lic_zone = (matched_lic.get("land_use_zoning", "") if matched_lic else "") or ov.get("使用分區", "") or "待補齊"
 lic_area = (
     format_site_area_ping((matched_lic.get("site_area", "") if matched_lic else "") or ov.get("基地面積", ""))
-    or "待確認"
+    or "待補齊"
 )
-lic_arch = (matched_lic.get("architect", "") if matched_lic else "") or ov.get("建築設計", "") or "待確認"
-lic_build = (matched_lic.get("contractor", "") if matched_lic else "") or ov.get("營造公司", "") or "待確認"
+lic_arch = (matched_lic.get("architect", "") if matched_lic else "") or ov.get("建築設計", "") or "待補齊"
+lic_build = (matched_lic.get("contractor", "") if matched_lic else "") or ov.get("營造公司", "") or "待補齊"
 lic_struct = (matched_lic.get("structure", "") if matched_lic else "") or ov.get("房屋結構", "") or "RC"
 raw_units = backup_spec.get("棟戶規劃") or (
     f"{matched_lic.get('unit_count')}戶" if matched_lic and matched_lic.get("unit_count") else ""
 )
-lic_units = ov.get("棟戶規劃") or (f"{raw_units}（實登已揭露 {n_filtered} 戶）" if raw_units else spec.get("棟戶規劃", "待確認"))
+lic_units = ov.get("棟戶規劃") or (f"{raw_units}（實登已揭露 {n_filtered} 戶）" if raw_units else spec.get("棟戶規劃", "待補齊"))
 lic_floors = (
     ov.get("樓層規劃")
     or (matched_lic.get("floor_plan", "") if matched_lic else "")
     or backup_spec.get("樓層規劃")
-    or spec.get("樓層規劃", "待確認")
+    or spec.get("樓層規劃", "待補齊")
 )
 lic_done = ov.get("完工日期") or (
     (matched_lic.get("completion_date", "") if matched_lic and matched_lic.get("lic_type") == "使照" else "")
-    or "待確認"
+    or "施工中 / 未核使"
 )
 lic_launch = ov.get("推案時間") or (
-    f"{launch_first_ym.replace('-', '年')}月（依未篩首筆實登）" if "-" in launch_first_ym else "待確認"
+    f"{launch_first_ym.replace('-', '年')}月（依未篩首筆實登）" if "-" in launch_first_ym else "待補齊"
 )
-lic_ratio = ov.get("公設比") or spec.get("實測公設比", "待確認")
+lic_ratio = ov.get("公設比") or spec.get("實測公設比", "待補齊")
 
 area_by_room = []
 if n_filtered > 0 and "格局" in case_df.columns:
@@ -2659,14 +2770,14 @@ if n_filtered > 0 and "格局" in case_df.columns:
             area_by_room.append(
                 f"{rm}：{a_min:.0f}–{a_max:.0f}坪" if abs(a_max - a_min) >= 1 else f"{rm}：{a_min:.0f}坪"
             )
-auto_area_plan = "，".join(area_by_room) if area_by_room else spec.get("坪數規劃", "待確認")
+auto_area_plan = "，".join(area_by_room) if area_by_room else spec.get("坪數規劃", "待補齊")
 latest_roc_yr = int(latest_ym[:4]) - 1911 if latest_ym[:4].isdigit() else 115
 park_part = f"，車位均{park_avg:.0f}萬" if park_avg > 0 else ""
 
 spec_items = [
-    ("建照/使照號碼", lic_no or "待確認", False),
+    ("建照/使照號碼", lic_no or "未綁定（可手動鎖定）", False),
     ("投資興建", lic_prop, True),
-    ("基地位置", ov.get("基地位置") or backup_spec.get("基地位置") or spec.get("基地位置", "待確認"), False),
+    ("基地位置", ov.get("基地位置") or backup_spec.get("基地位置") or spec.get("基地位置", "待補齊"), False),
     ("使用分區", lic_zone, False),
     ("基地面積", lic_area, True),
     ("建築設計", lic_arch, False),
@@ -2817,6 +2928,50 @@ with tab1:
             )
             st.plotly_chart(fig, use_container_width=True)
 
+    if not is_area_view and market_reading:
+        fp_val_txt = f"高低樓層價差 {fp_info['spread_pct']:+.1f}%" if fp_info else "樣本待累積"
+        fp_desc_txt = (
+            f"最高 {fp_info['high_floor']}F，最低 {fp_info['low_floor']}F"
+            if fp_info
+            else "需至少 4 筆含樓層紀錄"
+        )
+        st.markdown(
+            f"""
+            <div class="intel-panel">
+                <div class="intel-head">
+                    <div>
+                        <div class="intel-title">市場判讀</div>
+                        <div class="intel-sub">平均單價與行政區、重劃區及樓層比較</div>
+                    </div>
+                    <div class="intel-badge">單價排名 {market_reading.get('rank', '-')}</div>
+                </div>
+                <div class="intel-grid">
+                    <div class="intel-card">
+                        <div class="intel-k">行政區單價</div>
+                        <div class="intel-v">{market_reading.get('dist_diff', '-')}</div>
+                        <div class="intel-d">{district} 同型態建案均價比較</div>
+                    </div>
+                    <div class="intel-card">
+                        <div class="intel-k">重劃區／路段比對</div>
+                        <div class="intel-v">{market_reading.get('seg', '-')}</div>
+                        <div class="intel-d">依門牌段別與實登案群對照</div>
+                    </div>
+                    <div class="intel-card">
+                        <div class="intel-k">樓層價差</div>
+                        <div class="intel-v">{fp_val_txt}</div>
+                        <div class="intel-d">{fp_desc_txt}</div>
+                    </div>
+                    <div class="intel-card">
+                        <div class="intel-k">資料新鮮度</div>
+                        <div class="intel-v">{market_reading.get('freshness', '-')}</div>
+                        <div class="intel-d">{market_reading.get('count_note', '')}</div>
+                    </div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
     if is_area_view:
         with st.container(border=True):
             st.markdown(f"#### 雙北{deal_mode}分佈地圖（含均價標籤・依 PR 分色）")
@@ -2920,6 +3075,32 @@ with tab1:
                         f"📊 **去化率推估**：實登 {n_filtered} / 備查 {abs_info['total_units']} 戶"
                         f"（去化率 **{abs_info['absorption_rate']}%**｜推估剩餘 **{abs_info['remaining_units']} 戶**）"
                     )
+
+                lic_type_lbl = (matched_lic.get("lic_type") if matched_lic else "") or "建照/使照"
+                lic_date_lbl = (matched_lic.get("issue_date") if matched_lic else "") or lic_done
+                lic_height_lbl = (matched_lic.get("height") if matched_lic else "") or "待補齊"
+                lic_area_sqm_lbl = (matched_lic.get("floor_area") if matched_lic else "") or "待補齊"
+                lic_far_lbl = (matched_lic.get("coverage_far") if matched_lic else "") or "待補齊"
+                lic_park_lbl = (matched_lic.get("parking_count") if matched_lic else "") or "待補齊"
+                st.markdown(f'<div class="spec-section-title">➢ 執照資料（{lic_no or "待鎖定"}）</div>', unsafe_allow_html=True)
+                st.markdown(
+                    f"""
+                    <div class="lic-grid">
+                        <div class="lic-card"><div class="lic-k">發照／竣工日期</div><div class="lic-v">{lic_date_lbl}</div></div>
+                        <div class="lic-card"><div class="lic-k">構造種類（{lic_type_lbl}）</div><div class="lic-v">{lic_struct}</div></div>
+                        <div class="lic-card"><div class="lic-k">建築師事務所</div><div class="lic-v">{lic_arch}</div></div>
+                        <div class="lic-card"><div class="lic-k">層棟戶數</div><div class="lic-v">{lic_floors}｜{lic_units}</div></div>
+                        <div class="lic-card"><div class="lic-k">建物高度</div><div class="lic-v">{lic_height_lbl}</div></div>
+                        <div class="lic-card"><div class="lic-k">基地面積</div><div class="lic-v">{lic_area}</div></div>
+                        <div class="lic-card"><div class="lic-k">總樓地板面積</div><div class="lic-v">{lic_area_sqm_lbl}</div></div>
+                        <div class="lic-card"><div class="lic-k">建蔽率／容積率</div><div class="lic-v">{lic_far_lbl}</div></div>
+                        <div class="lic-card"><div class="lic-k">停車位數</div><div class="lic-v">{lic_park_lbl}</div></div>
+                        <div class="lic-card"><div class="lic-k">承造營造廠</div><div class="lic-v">{lic_build}</div></div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
                 st.markdown('<div class="spec-section-title">➢ 基本資料</div>', unsafe_allow_html=True)
                 st.markdown(
                     '<div class="spec-list">'
@@ -2929,6 +3110,46 @@ with tab1:
                 )
                 if backup_spec:
                     st.caption("✅ 已套用 176351 預售屋備查資料補齊。")
+
+                with st.expander("🏛️ 執照比對／手動輸入建照或使照字號鎖定"):
+                    cur_m = manual_lic_meta.get(norm_selected_case, {})
+                    with st.form(key=f"manual_lic_{norm_selected_case}"):
+                        in_lic_no = st.text_input("建照／使照字號（例：114重建字第00212號）", value=cur_m.get("license_number", lic_no if lic_no != "未綁定（可手動鎖定）" else ""))
+                        in_lic_type = st.selectbox("類別", ["建照", "使照"], index=0 if cur_m.get("lic_type") != "使照" else 1)
+                        in_issue = st.text_input("發照日期", value=cur_m.get("issue_date", ""))
+                        in_prop = st.text_input("起造人／建設公司", value=cur_m.get("proprietor", ""))
+                        in_arch = st.text_input("建築師事務所", value=cur_m.get("architect", ""))
+                        in_build = st.text_input("營造公司", value=cur_m.get("contractor", ""))
+                        in_struct = st.text_input("構造種類", value=cur_m.get("structure", "RC"))
+                        in_area = st.text_input("基地面積", value=cur_m.get("site_area", ""))
+                        in_floors = st.text_input("樓層規劃", value=cur_m.get("floor_plan", ""))
+                        in_units = st.text_input("戶數", value=cur_m.get("unit_count", ""))
+                        in_height = st.text_input("建物高度", value=cur_m.get("height", ""))
+                        in_far = st.text_input("建蔽率／容積率", value=cur_m.get("coverage_far", ""))
+                        in_park = st.text_input("停車位數", value=cur_m.get("parking_count", ""))
+                        if st.form_submit_button("💾 鎖定執照資料", use_container_width=True):
+                            clean_no = format_license_no(in_lic_no)
+                            if clean_no:
+                                lic_map[norm_case_key := norm_selected_case] = clean_no
+                                save_json_cache(LIC_MAP_FILE, lic_map)
+                                manual_lic_meta[norm_case_key] = {
+                                    "license_number": clean_no,
+                                    "lic_type": in_lic_type,
+                                    "issue_date": in_issue.strip(),
+                                    "proprietor": in_prop.strip(),
+                                    "architect": in_arch.strip(),
+                                    "contractor": in_build.strip(),
+                                    "structure": in_struct.strip(),
+                                    "site_area": format_site_area_ping(in_area),
+                                    "floor_plan": in_floors.strip(),
+                                    "unit_count": in_units.strip(),
+                                    "height": in_height.strip(),
+                                    "coverage_far": in_far.strip(),
+                                    "parking_count": in_park.strip(),
+                                }
+                                save_json_cache(MANUAL_LIC_META_FILE, manual_lic_meta)
+                                st.success(f"已鎖定 {clean_no}！")
+                                st.rerun()
 
                 if match_status == "multi" and len(cand_df) > 1:
                     with st.expander("🏛️ 同路段有多筆執照，點選正確一筆永久鎖定"):
