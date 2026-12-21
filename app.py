@@ -9,6 +9,9 @@ import zipfile
 from datetime import datetime
 
 import folium
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import pandas as pd
 import plotly.graph_objects as go
 import requests
@@ -692,6 +695,87 @@ def _clear_slide_placeholders(slide):
         sp.getparent().remove(sp)
 
 
+def render_matrix_to_png(matrix_df, unit_area_row, price_range_row, bldg_groups=None, bldg_color_map=None):
+    """把完整銷控表渲染成高解析 PNG（不切欄、不跑位，可直接貼進 PPT 第 2 頁）。"""
+    plt.rcParams["font.sans-serif"] = [
+        "Microsoft JhengHei",
+        "PingFang TC",
+        "Noto Sans CJK TC",
+        "Arial Unicode MS",
+        "DejaVu Sans",
+    ]
+    plt.rcParams["axes.unicode_minus"] = False
+
+    unit_cols = list(matrix_df.columns)
+    cols = ["樓層＼戶別"] + unit_cols
+    cell_text = []
+    cell_colors = []
+    text_colors = []
+
+    if unit_area_row:
+        cell_text.append(["平均建坪"] + [str(unit_area_row.get(c, "")) for c in unit_cols])
+        cell_colors.append(["#F4EFE6"] + ["#F8FAFC"] * len(unit_cols))
+        text_colors.append(["#1E293B"] + ["#475569"] * len(unit_cols))
+
+    if price_range_row:
+        cell_text.append(["總價區間"] + [str(price_range_row.get(c, "")) for c in unit_cols])
+        cell_colors.append(["#F1F5F9"] + ["#F8FAFC"] * len(unit_cols))
+        text_colors.append(["#1E293B"] + ["#475569"] * len(unit_cols))
+
+    for idx_val, row_vals in matrix_df.iterrows():
+        row_t, row_bg, row_fg = [str(idx_val)], ["#FAF9F6"], ["#1E293B"]
+        for v in row_vals:
+            raw = "" if pd.isna(v) else str(v)
+            is_new = raw.startswith("115*") or raw.startswith("2026*")
+            clean_txt = raw.replace("115*", "").replace("2026*", "")
+            row_t.append(clean_txt)
+            row_bg.append("#FFFFFF")
+            row_fg.append("#B91C1C" if is_new else "#1E293B")
+        cell_text.append(row_t)
+        cell_colors.append(row_bg)
+        text_colors.append(row_fg)
+
+    fig_w = max(12.6, len(cols) * 0.72)
+    fig_h = max(5.6, (len(cell_text) + 1) * 0.28)
+    fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=220)
+    ax.axis("off")
+
+    tbl = ax.table(
+        cellText=cell_text,
+        colLabels=cols,
+        cellColours=cell_colors,
+        cellLoc="center",
+        loc="center",
+        bbox=[0, 0, 1, 1],
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(7.5 if len(cols) <= 18 else 6.2)
+
+    for (r, c), cell in tbl.get_celld().items():
+        cell.set_edgecolor("#CBD5E1")
+        cell.set_linewidth(0.6)
+        if r == 0:
+            if c == 0:
+                bg_h = "#F4EFE6"
+            elif bldg_groups and bldg_color_map and (c - 1) < len(bldg_groups):
+                bg_h = bldg_color_map.get(bldg_groups[c - 1], "#EFE7DA")
+            else:
+                bg_h = "#EFE7DA"
+            cell.set_facecolor(bg_h)
+            cell.set_text_props(weight="bold", color="#0F172A")
+        else:
+            cell.set_text_props(
+                weight="bold" if (c == 0 or cell_text[r - 1][c]) else "normal",
+                color=text_colors[r - 1][c],
+            )
+
+    buf = io.BytesIO()
+    plt.savefig(buf, format="png", bbox_inches="tight", pad_inches=0.06, facecolor="#FFFFFF")
+    plt.close(fig)
+    buf.seek(0)
+    return buf
+
+
 def export_3slide_pptx(
     case_name,
     spec_lines,
@@ -708,6 +792,8 @@ def export_3slide_pptx(
     latest_roc_yr=115,
     case_df=None,
     template_path=TEMPLATE_FILE,
+    bldg_groups=None,
+    bldg_color_map=None,
 ):
     if not PPTX_AVAILABLE:
         return None
@@ -845,7 +931,7 @@ def export_3slide_pptx(
             r.font.size = Pt(10.5)
             r.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
 
-    # 第 2 頁：實價登錄銷控表
+    # 第 2 頁：實價登錄銷控表（渲染高清 PNG 直接貼入，不切欄、不跑位）
     s2 = get_or_add_slide(1)
     add_header(s2, case_name)
 
@@ -859,43 +945,14 @@ def export_3slide_pptx(
     kr.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
 
     if matrix_df is not None and not matrix_df.empty:
-        view_df = matrix_df.iloc[:24, :18]
-        has_range = bool(price_range_row)
-        rows = view_df.shape[0] + 1 + (1 if has_range else 0)
-        cols = view_df.shape[1] + 1
-        tbl = s2.shapes.add_table(rows, cols, Inches(0.35), Inches(1.24), Inches(12.63), Inches(5.90)).table
-
-        _style_cell(tbl.cell(0, 0), "樓層＼戶別", size=7.5, bold=True, bg="F4EFE6", pad_lr=0.02, pad_tb=0.02)
-        for c_i, col_name in enumerate(view_df.columns, start=1):
-            b_bg = "F3F1EC" if c_i % 2 == 1 else "EFE7DA"
-            ping_txt = unit_area_row.get(col_name, "") if unit_area_row else ""
-            header_lbl = f"{col_name}\n{ping_txt}" if ping_txt else str(col_name)
-            _style_cell(tbl.cell(0, c_i), header_lbl, size=7.5, bold=True, bg=b_bg, pad_lr=0.02, pad_tb=0.02)
-
-        cur_r = 1
-        if has_range:
-            _style_cell(tbl.cell(cur_r, 0), "總價區間", size=7.2, bold=True, bg="F1F5F9", pad_lr=0.02, pad_tb=0.02)
-            for c_i, col_name in enumerate(view_df.columns, start=1):
-                _style_cell(tbl.cell(cur_r, c_i), price_range_row.get(col_name, ""), size=6.6, bg="F8FAFC", pad_lr=0.02, pad_tb=0.02)
-            cur_r += 1
-
-        for idx_val, row_vals in view_df.iterrows():
-            _style_cell(tbl.cell(cur_r, 0), idx_val, size=7.2, bold=True, bg="FAF9F6", pad_lr=0.02, pad_tb=0.015)
-            for c_i, v in enumerate(row_vals, start=1):
-                txt = "" if pd.isna(v) else str(v)
-                is_new = txt.startswith("115*") or txt.startswith("2026*")
-                clean_txt = txt.replace("115*", "").replace("2026*", "")
-                _style_cell(
-                    tbl.cell(cur_r, c_i),
-                    clean_txt,
-                    size=6.8,
-                    bold=bool(clean_txt),
-                    color="B91C1C" if is_new else "1E293B",
-                    bg="FFFFFF",
-                    pad_lr=0.015,
-                    pad_tb=0.015,
-                )
-            cur_r += 1
+        img_buf = render_matrix_to_png(
+            matrix_df,
+            unit_area_row,
+            price_range_row,
+            bldg_groups=bldg_groups,
+            bldg_color_map=bldg_color_map,
+        )
+        s2.shapes.add_picture(img_buf, Inches(0.35), Inches(1.24), width=Inches(12.63))
 
     # 第 3 頁：戶型成交結構表＋四欄分期卡片
     s3 = get_or_add_slide(2)
@@ -2611,6 +2668,8 @@ with tab1:
                         latest_roc_yr=latest_roc_yr,
                         case_df=case_df,
                         template_path=TEMPLATE_FILE,
+                        bldg_groups=bldg_groups,
+                        bldg_color_map=bldg_color_map,
                     )
                     st.download_button(
                         "📊 一鍵匯出 3 頁版 PPTX",
