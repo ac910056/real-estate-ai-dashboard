@@ -7,6 +7,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
 from datetime import datetime
+from dateutil.relativedelta import relativedelta
 
 import folium
 import pandas as pd
@@ -61,6 +62,12 @@ MOI_176351_ZIP_URL = "https://plvr.land.moi.gov.tw/opendata/lvr_buildcasecsv.zip
 
 NTPC_GEOVIEWER_URL = (
     "https://building-apply.publicwork.ntpc.gov.tw/geoViewer/geoViewAction.do?infopage=1&pas=I30"
+)
+NTPC_USE_LICENSE_CSV = (
+    "https://data.ntpc.gov.tw/api/datasets/c1487d7b-fff1-43d3-a2ce-4716eab4d286/csv"
+)
+NTPC_ZONING_CSV = (
+    "https://data.ntpc.gov.tw/api/datasets/3aa5fd0e-7595-484c-bd56-e13a1681d1c6/csv"
 )
 
 TPE_LIC_URLS = [
@@ -555,7 +562,6 @@ def normalize_case_name(name):
 
 
 def classify_room_label(layout_val, main_use_val=""):
-    """嚴格依實登格局／用途回傳：幾房、套房、事務所；其餘回傳空字串。"""
     u = str(main_use_val or "").strip()
     s = str(layout_val or "").strip()
     if any(k in u for k in ("事務所", "辦公室", "商辦")) or any(k in s for k in ("事務所", "辦公室", "商辦")):
@@ -664,6 +670,24 @@ def format_ym(raw_date_str):
     return str(raw_date_str)[:7]
 
 
+def format_ymd(raw_date_str):
+    """轉成 YYYY-MM-DD，供滾動期間（例如 5/11-6/11）精準計算。"""
+    s = re.sub(r"\D", "", str(raw_date_str))
+    if len(s) >= 7:
+        roc_y = int(s[:3])
+        m = int(s[3:5])
+        d = int(s[5:7])
+        try:
+            return f"{roc_y + 1911:04d}-{m:02d}-{d:02d}"
+        except Exception:
+            pass
+    if len(s) >= 5:
+        roc_y = int(s[:3])
+        m = int(s[3:5])
+        return f"{roc_y + 1911:04d}-{m:02d}-01"
+    return ""
+
+
 def calc_months_span(ym_series):
     valid = sorted(
         [y for y in ym_series.dropna().astype(str).unique() if re.match(r"^\d{4}-\d{2}$", y)]
@@ -763,25 +787,34 @@ def get_unfiltered_case_df(
     return base
 
 
+def _get_tx_date_series(df):
+    if "交易日" in df.columns:
+        dt = pd.to_datetime(df["交易日"], errors="coerce")
+        if dt.notna().any():
+            return dt
+    return pd.to_datetime(df["交易年月"].astype(str) + "-01", errors="coerce")
+
+
 def analyze_period_windows(case_df, anchor_df=None):
+    """以首筆成交日（如 5/11）往後推算滾動區間：1個月、3個月、前半年、1年。"""
     if case_df.empty or "交易年月" not in case_df.columns:
         return []
     src_anchor = anchor_df if (anchor_df is not None and not anchor_df.empty) else case_df
 
     tmp_cur = case_df.copy()
-    tmp_cur["_ym_dt"] = pd.to_datetime(tmp_cur["交易年月"].astype(str) + "-01", errors="coerce")
-    tmp_cur = tmp_cur.dropna(subset=["_ym_dt"]).sort_values("_ym_dt")
+    tmp_cur["_tx_dt"] = _get_tx_date_series(tmp_cur)
+    tmp_cur = tmp_cur.dropna(subset=["_tx_dt"]).sort_values("_tx_dt")
     if tmp_cur.empty:
         return []
 
     tmp_anc = src_anchor.copy()
-    tmp_anc["_ym_dt"] = pd.to_datetime(tmp_anc["交易年月"].astype(str) + "-01", errors="coerce")
-    tmp_anc = tmp_anc.dropna(subset=["_ym_dt"]).sort_values("_ym_dt")
+    tmp_anc["_tx_dt"] = _get_tx_date_series(tmp_anc)
+    tmp_anc = tmp_anc.dropna(subset=["_tx_dt"]).sort_values("_tx_dt")
 
-    start_dt = tmp_anc["_ym_dt"].iloc[0] if not tmp_anc.empty else tmp_cur["_ym_dt"].iloc[0]
-    latest_dt = tmp_cur["_ym_dt"].iloc[-1]
-    roc_start = f"{start_dt.year - 1911}-{start_dt.month:02d}"
-    span_months = (latest_dt.year - start_dt.year) * 12 + (latest_dt.month - start_dt.month) + 1
+    start_dt = tmp_anc["_tx_dt"].iloc[0] if not tmp_anc.empty else tmp_cur["_tx_dt"].iloc[0]
+    latest_dt = tmp_cur["_tx_dt"].iloc[-1]
+    start_label = f"{start_dt.month}/{start_dt.day}"
+
     overall_avg = (
         float(tmp_anc["扣車位單價"].mean())
         if ("扣車位單價" in tmp_anc.columns and not tmp_anc.empty)
@@ -789,37 +822,57 @@ def analyze_period_windows(case_df, anchor_df=None):
     )
 
     rows = []
-    for label, m_cnt in [("第 1 個月", 1), ("前 3 個月", 3), ("前半年", 6), ("1 年", 12)]:
-        if span_months < m_cnt:
+    for label, m_cnt in [("第一個月", 1), ("第三個月", 3), ("前半年", 6), ("一年", 12)]:
+        end_dt = start_dt + relativedelta(months=m_cnt)
+        range_str = f"{start_dt.month}/{start_dt.day}–{end_dt.month}/{end_dt.day}"
+        sub = tmp_cur[(tmp_cur["_tx_dt"] >= start_dt) & (tmp_cur["_tx_dt"] < end_dt)]
+
+        if latest_dt < start_dt:
+            status = "尚未開始"
+        elif latest_dt < end_dt:
+            status = "進行中（未滿期）"
+        else:
+            status = "已達成"
+
+        total_cnt = int(len(sub))
+        if total_cnt == 0:
             rows.append({
                 "期間": label,
-                "起算年月": roc_start,
-                "狀態": f"未滿（{span_months} 個月）",
-                "成交筆數": "-",
-                "主力戶型": "-",
-                "平均扣車位坪數": "-",
-                "平均單價(萬/坪)": "-",
-                "小結": "期數未滿，待補齊。",
-            })
-            continue
-        cutoff = start_dt + pd.DateOffset(months=m_cnt)
-        sub = tmp_cur[(tmp_cur["_ym_dt"] >= start_dt) & (tmp_cur["_ym_dt"] < cutoff)]
-        if sub.empty:
-            rows.append({
-                "期間": label,
-                "起算年月": roc_start,
-                "狀態": "無成交",
+                "起算年月": start_label,
+                "區間": range_str,
+                "狀態": status,
                 "成交筆數": 0,
+                "房型分布": "無成交",
+                "房型均坪": "-",
                 "主力戶型": "-",
                 "平均扣車位坪數": "-",
                 "平均單價(萬/坪)": "-",
                 "小結": "該區間無成交。",
             })
             continue
+
         rooms = extract_room_label(sub["格局"], sub["主要用途"] if "主要用途" in sub.columns else None)
-        rooms_valid = rooms[rooms != ""]
-        top_room = rooms_valid.mode().iloc[0] if not rooms_valid.mode().empty else "-"
-        net_ping = (sub["建坪"] - sub.get("車位坪", 0)).mean()
+        sub_r = sub.copy()
+        sub_r["_房型"] = rooms.replace("", "其他")
+        sub_r["_純建坪"] = sub_r["建坪"] - sub_r.get("車位坪", 0)
+
+        grp = (
+            sub_r.groupby("_房型", as_index=False)
+            .agg(筆數=("_房型", "count"), 平均坪數=("_純建坪", "mean"))
+            .sort_values("筆數", ascending=False)
+        )
+        dist_parts = []
+        ping_parts = []
+        for _, gr in grp.iterrows():
+            rm = str(gr["_房型"])
+            cnt = int(gr["筆數"])
+            pct = cnt / total_cnt * 100
+            dist_parts.append(f"{rm}{cnt}筆/{pct:.0f}%")
+            if pd.notna(gr["平均坪數"]):
+                ping_parts.append(f"{rm}{gr['平均坪數']:.1f}坪")
+
+        top_room = str(grp.iloc[0]["_房型"])
+        net_ping = float(sub_r["_純建坪"].mean())
         sub_avg = float(sub["扣車位單價"].mean())
         diff_u = sub_avg - overall_avg
         if abs(diff_u) < 0.8:
@@ -828,15 +881,20 @@ def analyze_period_windows(case_df, anchor_df=None):
             price_tag = f"高均價{diff_u:.1f}萬"
         else:
             price_tag = f"低均價{abs(diff_u):.1f}萬"
+
+        summary_txt = f"共{total_cnt}筆，{'、'.join(dist_parts[:2])}，{price_tag}。"
         rows.append({
             "期間": label,
-            "起算年月": roc_start,
-            "狀態": "已達成",
-            "成交筆數": int(len(sub)),
+            "起算年月": start_label,
+            "區間": range_str,
+            "狀態": status,
+            "成交筆數": total_cnt,
+            "房型分布": "、".join(dist_parts),
+            "房型均坪": "、".join(ping_parts),
             "主力戶型": top_room,
             "平均扣車位坪數": f"{net_ping:.1f} 坪",
             "平均單價(萬/坪)": f"{sub_avg:.1f} 萬",
-            "小結": f"{top_room}領跑，{price_tag}。" if top_room != "-" else f"{price_tag}。",
+            "小結": summary_txt,
         })
     return rows
 
@@ -1393,9 +1451,9 @@ def export_3slide_pptx(
             r0s.font.size = Pt(14.0)
             r0s.font.bold = True
             r0s.font.color.rgb = RGBColor(0xB4, 0x53, 0x09)
-            if pr.get("起算年月"):
+            if pr.get("區間"):
                 r0d = p0.add_run()
-                r0d.text = f"  ({pr.get('起算年月')}起)"
+                r0d.text = f"  ({pr.get('區間')})"
                 r0d.font.name = FONT_CN
                 r0d.font.size = Pt(8.5)
                 r0d.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
@@ -1404,12 +1462,9 @@ def export_3slide_pptx(
             p1.line_spacing = 1.18
             p1.space_after = Pt(1.5)
             r1 = p1.add_run()
-            r1.text = (
-                f"{pr.get('狀態', '-')}｜{pr.get('成交筆數', '-')}筆｜"
-                f"主力{pr.get('主力戶型', '-')}｜{pr.get('平均扣車位坪數', '-')}"
-            )
+            r1.text = f"{pr.get('狀態', '-')}｜{pr.get('成交筆數', '-')}筆｜{pr.get('房型分布', '-')}"
             r1.font.name = FONT_CN
-            r1.font.size = Pt(9.0)
+            r1.font.size = Pt(8.6)
             r1.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
 
             p2 = tf.add_paragraph()
@@ -1417,7 +1472,7 @@ def export_3slide_pptx(
             r2 = p2.add_run()
             r2.text = pr.get("小結", "")
             r2.font.name = FONT_CN
-            r2.font.size = Pt(9.2)
+            r2.font.size = Pt(8.8)
             r2.font.bold = True
             r2.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
 
@@ -1751,7 +1806,7 @@ def auto_fill_spec_with_search(case_name, dist):
     """
     try:
         res = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
+            model="gemini-2.5-flash",
             contents=prompt,
             config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())]),
         )
@@ -1770,7 +1825,7 @@ def search_resale_listings(case_name, dist):
     """
     try:
         res = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
+            model="gemini-2.5-flash",
             contents=prompt,
             config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())]),
         )
@@ -2013,7 +2068,7 @@ def _normalize_license_row(rec):
     return {
         "license_number": lic_no,
         "lic_type": "使照" if usage_lic else "建照",
-        "issue_date": rec.get("completion_date") or rec.get("date_licensing") or rec.get("發照日期") or rec.get("竣工日期") or "",
+        "issue_date": rec.get("completion_date") or rec.get("date_licensing") or rec.get("發照日期") or rec.get("竣工日期") or rec.get("領照日期") or "",
         "proprietor": rec.get("proprietor") or rec.get("起造人") or rec.get("起造人名稱") or "",
         "architect": rec.get("architect") or rec.get("建築師") or rec.get("設計人") or rec.get("建築師事務所") or "",
         "contractor": rec.get("contractor") or rec.get("營造公司") or rec.get("承造人") or rec.get("營造廠") or "",
@@ -2022,7 +2077,7 @@ def _normalize_license_row(rec):
         "site_area": format_site_area_ping(raw_area),
         "unit_count": rec.get("unit_count") or rec.get("戶數") or rec.get("住宅戶數") or "",
         "building_site": rec.get("building_site") or rec.get("建築地點") or rec.get("門牌") or rec.get("基地坐落") or "",
-        "completion_date": rec.get("completion_date") or rec.get("竣工日期") or (rec.get("date_licensing") if usage_lic else "") or "",
+        "completion_date": rec.get("completion_date") or rec.get("竣工日期") or rec.get("領照日期") or (rec.get("date_licensing") if usage_lic else "") or "",
         "number_of_stories": above_f,
         "floor_plan": format_floor_plan(above_f, below_f),
         "height": rec.get("height") or rec.get("建築物高度") or "",
@@ -2033,7 +2088,28 @@ def _normalize_license_row(rec):
     }
 
 
+def _fetch_ntpc_csv_pages(base_url, page_size=1000, max_pages=15):
+    frames = []
+    with requests.Session() as s:
+        s.headers.update({"User-Agent": "Mozilla/5.0"})
+        for page in range(max_pages):
+            try:
+                resp = s.get(f"{base_url}?page={page}&size={page_size}", timeout=30)
+                if resp.status_code != 200 or not resp.text.strip():
+                    break
+                df_p = pd.read_csv(io.StringIO(resp.text))
+                if df_p.empty:
+                    break
+                frames.append(df_p)
+                if len(df_p) < page_size:
+                    break
+            except Exception:
+                break
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+
 def fetch_ntpc_licenses(existing_df=None, focus_districts=None):
+    """分頁抓取新北工務局使照存根 (c1487d7b) 與使用分區別 (3aa5fd0e) CSV 並合併。"""
     rows_by_lic = {}
     if existing_df is not None and not existing_df.empty and "license_number" in existing_df.columns:
         for _, r in existing_df.iterrows():
@@ -2041,28 +2117,29 @@ def fetch_ntpc_licenses(existing_df=None, focus_districts=None):
             if k:
                 rows_by_lic[k] = r.to_dict()
 
-    with requests.Session() as s:
-        for page in range(5):
-            url = (
-                "[https://data.ntpc.gov.tw/api/datasets/c1487d7b-fff1-43d3-a2ce-4716eab4d286/json](https://data.ntpc.gov.tw/api/datasets/c1487d7b-fff1-43d3-a2ce-4716eab4d286/json)"
-                f"?page={page}&size=2000"
-            )
-            try:
-                resp = s.get(url, timeout=25)
-                if resp.status_code == 200:
-                    chunk = resp.json()
-                    if not chunk:
-                        break
-                    for r in chunk:
-                        norm = _normalize_license_row(r)
-                        if norm:
-                            rows_by_lic[norm["license_number"]] = norm
-                    if len(chunk) < 2000:
-                        break
-                else:
-                    break
-            except Exception:
-                break
+    df_stub = _fetch_ntpc_csv_pages(NTPC_USE_LICENSE_CSV, page_size=1000, max_pages=10)
+    df_zone = _fetch_ntpc_csv_pages(NTPC_ZONING_CSV, page_size=1000, max_pages=5)
+
+    zone_map = {}
+    if not df_zone.empty:
+        df_zone.columns = [str(c).strip() for c in df_zone.columns]
+        z_lic_col = next((c for c in df_zone.columns if "執照" in c or "license" in c.lower()), None)
+        z_col = next((c for c in df_zone.columns if "分區" in c or "zoning" in c.lower()), None)
+        if z_lic_col and z_col:
+            for _, zr in df_zone.iterrows():
+                lk = format_license_no(zr.get(z_lic_col, ""))
+                zv = str(zr.get(z_col, "")).strip()
+                if lk and zv and zv.lower() != "nan":
+                    zone_map[lk] = zv
+
+    if not df_stub.empty:
+        df_stub.columns = [str(c).strip() for c in df_stub.columns]
+        for _, r in df_stub.iterrows():
+            norm = _normalize_license_row(r.to_dict())
+            if norm:
+                if not norm.get("land_use_zoning") and norm["license_number"] in zone_map:
+                    norm["land_use_zoning"] = zone_map[norm["license_number"]]
+                rows_by_lic[norm["license_number"]] = norm
 
     df_lic = pd.DataFrame(list(rows_by_lic.values()))
     if not df_lic.empty:
@@ -2167,8 +2244,8 @@ def match_license(case_name, district, addr, target_floor, lic_df, lic_map, manu
 @st.cache_data(ttl=600)
 def fetch_real_estate_news(query, max_items=15):
     url = (
-        "[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=)"
-        f"{urllib.parse.quote(query)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+        f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){urllib.parse.quote(query)}"
+        "&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
     )
     try:
         resp = requests.get(
@@ -2429,7 +2506,9 @@ def parse_moi_zip(content_bytes):
                 raw_df = pd.read_csv(f, skiprows=[1], engine="python", on_bad_lines="skip", encoding="utf-8-sig")
             for _, row in raw_df.iterrows():
                 try:
-                    ym_str = format_ym(row.get("交易年月日", ""))
+                    raw_tx_date = row.get("交易年月日", "")
+                    ym_str = format_ym(raw_tx_date)
+                    ymd_str = format_ymd(raw_tx_date)
                     if len(ym_str) >= 4 and ym_str[:4].isdigit() and int(ym_str[:4]) < 2025:
                         continue
                     total_price = float(row.get("總價元", 0)) / 10000
@@ -2478,6 +2557,7 @@ def parse_moi_zip(content_bytes):
                         "原始建案名稱": raw_case.strip(),
                         "行政區": dist_full,
                         "交易年月": ym_str,
+                        "交易日": ymd_str,
                         "門牌": addr,
                         "原始棟及號": raw_dong,
                         "戶號": clean_unit_no(raw_dong),
@@ -2592,9 +2672,9 @@ def run_full_sync(current_roc):
         ntpc_df = fetch_ntpc_licenses(existing_df=st.session_state.get("ntpc_lic_df"))
         if not ntpc_df.empty:
             st.session_state["ntpc_lic_df"] = ntpc_df
-            st.success(f"新北建照快取累積：共 {len(ntpc_df)} 筆")
+            st.success(f"新北使照存根＋分區快取累積：共 {len(ntpc_df)} 筆")
         else:
-            st.warning("新北建照 API 暫無回傳資料，保留既有快取。")
+            st.warning("新北使照 API 暫無回傳資料，保留既有快取。")
 
         tpe_df = fetch_tpe_licenses(existing_df=st.session_state.get("tpe_lic_df"))
         if not tpe_df.empty:
@@ -3604,18 +3684,19 @@ with tab_matrix:
 
     if period_rows:
         anchor_ym_ui = period_rows[0].get("起算年月", "")
-        hdr_suffix = f"（自 {anchor_ym_ui} 首筆實登起算）" if anchor_ym_ui else ""
-        st.markdown(f"#### 實價登錄分析{hdr_suffix}（第 1 個月 / 前 3 個月 / 前半年 / 1 年）")
+        hdr_suffix = f"（自首筆 {anchor_ym_ui} 起算滾動區間）" if anchor_ym_ui else ""
+        st.markdown(f"#### 實價登錄分析{hdr_suffix}（第一個月 / 第三個月 / 前半年 / 一年）")
         p_cols = st.columns(4)
         for idx, pr in enumerate(period_rows[:4]):
-            start_tag = f" · {pr['起算年月']}起" if pr.get("起算年月") else ""
+            range_tag = pr.get("區間", "")
             summary_txt = pr.get("小結", "")
             with p_cols[idx]:
                 with st.container(border=True):
-                    st.markdown(f"**{pr['期間']}**{start_tag}（{pr['狀態']}）")
+                    st.markdown(f"**{pr['期間']}** · `{range_tag}`（{pr['狀態']}）")
                     st.caption(
-                        f"成交筆數：{pr['成交筆數']}｜主力戶型：{pr['主力戶型']}  \n"
-                        f"平均扣車位坪數：{pr['平均扣車位坪數']}  \n"
+                        f"總成交筆數：{pr['成交筆數']} 筆  \n"
+                        f"房型分布：{pr.get('房型分布', '-')}  \n"
+                        f"各房型均坪：{pr.get('房型均坪', '-')}  \n"
                         f"平均單價：{pr['平均單價(萬/坪)']}"
                     )
                     if summary_txt:
