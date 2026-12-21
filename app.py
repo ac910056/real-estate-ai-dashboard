@@ -217,6 +217,7 @@ if "theme_name" not in st.session_state:
     st.session_state["theme_name"] = "建築簡報暖白風（現行）"
 
 T = THEMES[st.session_state["theme_name"]]
+IS_DARK_THEME = st.session_state["theme_name"] == "夜間戰情室高對比風"
 banner_css = (
     f"background: {T['banner_bg']}; color: {T['banner_fg']}; padding: 12px 18px; "
     f"border-radius: {T['radius']}; margin-bottom: 6px;"
@@ -226,48 +227,50 @@ banner_css = (
 
 st.markdown(f"""
 <style>
-    /* 隱藏 Streamlit 介面痕跡 */
+    /* 隱藏 Streamlit 介面痕跡，且避免透明頂部列攔截點擊 */
     #MainMenu {{ visibility: hidden; }}
     footer {{ visibility: hidden; }}
-    [data-testid="stToolbar"] {{ visibility: hidden; height: 0%; position: fixed; }}
+    [data-testid="stToolbar"] {{ visibility: hidden; height: 0%; position: fixed; pointer-events: none; }}
     [data-testid="stDecoration"] {{ display: none; }}
-    [data-testid="stStatusWidget"] {{ visibility: hidden; }}
+    [data-testid="stStatusWidget"] {{ visibility: hidden; pointer-events: none; }}
+    header[data-testid="stHeader"] {{ background: transparent !important; pointer-events: none !important; }}
+    header[data-testid="stHeader"] button {{ pointer-events: auto !important; }}
 
     /* 全寬緊湊排版，大幅減少留白 */
     .stApp {{ background-color: {T['app_bg']}; color: {T['text']}; font-family: {T['font_family']}; }}
-    header[data-testid="stHeader"] {{ background: transparent; height: 0; }}
-    .block-container {{ padding: 1.1rem 1.8rem 1.8rem 1.8rem !important; max-width: 100% !important; }}
-    div[data-testid="stVerticalBlock"] {{ gap: 0.55rem; }}
+    .block-container {{ padding: 1.8rem 1.8rem 1.8rem 1.8rem !important; max-width: 100% !important; }}
+    div[data-testid="stVerticalBlock"] {{ gap: 0.6rem; }}
 
     .brand-banner {{ {banner_css} }}
-    .brand-title {{ font-size: 1.28rem; font-weight: 800; letter-spacing: 0.02em; margin: 0; color: {T['banner_fg'] if T['banner_bg'] else T['text']}; }}
-    .brand-sub {{ font-size: 0.68rem; font-weight: 600; color: {T['accent']}; letter-spacing: 0.14em; text-transform: uppercase; margin-top: 1px; }}
+    .brand-title {{ font-size: 1.32rem; font-weight: 800; letter-spacing: 0.02em; margin: 0; color: {T['banner_fg'] if T['banner_bg'] else T['text']}; }}
+    .brand-sub {{ font-size: 0.7rem; font-weight: 600; color: {T['accent']}; letter-spacing: 0.14em; text-transform: uppercase; margin-top: 1px; }}
 
+    /* 放大版主視覺 KPI 看板 */
     .bento-card {{
         background: {T['card_bg']}; border: 1px solid {T['border']}; border-radius: {T['radius']};
-        padding: 16px 20px; box-shadow: {T['shadow']}; height: 100%;
+        padding: 24px 28px; box-shadow: {T['shadow']}; height: 100%;
     }}
-    .hero-head {{ display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }}
-    .hero-title {{ font-size: 1.2rem; font-weight: 800; color: {T['text']}; }}
+    .hero-head {{ display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }}
+    .hero-title {{ font-size: 1.55rem; font-weight: 800; color: {T['text']}; }}
     .hero-tag {{
-        background: {T['tag_bg']}; color: {T['tag_fg']}; font-size: 0.74rem; font-weight: 700;
-        padding: 3px 9px; border-radius: { '0px' if T['radius']=='0px' else '6px' };
+        background: {T['tag_bg']}; color: {T['tag_fg']}; font-size: 0.86rem; font-weight: 700;
+        padding: 5px 12px; border-radius: { '0px' if T['radius']=='0px' else '6px' };
     }}
-    .hero-kpi-row {{ display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 14px; }}
-    .hero-big-num {{ font-size: 2.8rem; font-weight: 800; color: {T['text']}; line-height: 1; letter-spacing: -0.02em; }}
-    .hero-big-unit {{ font-size: 1rem; font-weight: 600; color: {T['muted']}; margin-left: 5px; }}
-    .hero-sub-label {{ font-size: 0.78rem; color: {T['muted']}; margin-top: 4px; }}
-    .hero-speed-num {{ font-size: 1.95rem; font-weight: 800; color: {T['text']}; line-height: 1; }}
-    .hero-speed-unit {{ font-size: 0.86rem; font-weight: 600; color: {T['muted']}; margin-left: 4px; }}
+    .hero-kpi-row {{ display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 22px; }}
+    .hero-big-num {{ font-size: 3.8rem; font-weight: 800; color: {T['text']}; line-height: 1; letter-spacing: -0.02em; }}
+    .hero-big-unit {{ font-size: 1.25rem; font-weight: 600; color: {T['muted']}; margin-left: 6px; }}
+    .hero-sub-label {{ font-size: 0.92rem; color: {T['muted']}; margin-top: 6px; }}
+    .hero-speed-num {{ font-size: 2.6rem; font-weight: 800; color: {T['text']}; line-height: 1; }}
+    .hero-speed-unit {{ font-size: 1.05rem; font-weight: 600; color: {T['muted']}; margin-left: 4px; }}
 
-    .mini-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 4px; }}
+    .mini-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 8px; }}
     .mini-chip {{
         background: {T['chip_bg']}; border: 1px solid {T['border']};
-        border-radius: { '0px' if T['radius']=='0px' else '8px' }; padding: 10px 12px;
+        border-radius: { '0px' if T['radius']=='0px' else '10px' }; padding: 14px 16px;
     }}
-    .mini-label {{ font-size: 0.72rem; color: {T['muted']}; margin-bottom: 2px; }}
-    .mini-val {{ font-size: 0.98rem; font-weight: 800; color: {T['text']}; }}
-    .mini-unit {{ font-size: 0.72rem; font-weight: 500; color: {T['muted']}; margin-left: 2px; }}
+    .mini-label {{ font-size: 0.84rem; color: {T['muted']}; margin-bottom: 4px; }}
+    .mini-val {{ font-size: 1.22rem; font-weight: 800; color: {T['text']}; }}
+    .mini-unit {{ font-size: 0.84rem; font-weight: 500; color: {T['muted']}; margin-left: 3px; }}
 
     .spec-section-title {{
         font-size: 0.98rem; font-weight: 800; color: {T['spec_title']};
@@ -287,17 +290,17 @@ st.markdown(f"""
     .resale-num {{ font-size: 1rem; font-weight: 800; color: {T['spec_hl']}; margin-top: 2px; }}
 
     .stTabs [data-baseweb="tab-list"] {{ gap: 20px; border-bottom: 1px solid {T['border']}; margin-bottom: 8px; }}
-    .stTabs [data-baseweb="tab"] {{ font-size: 0.94rem; font-weight: 700; color: {T['muted']}; padding-bottom: 6px; }}
+    .stTabs [data-baseweb="tab"] {{ font-size: 0.96rem; font-weight: 700; color: {T['muted']}; padding-bottom: 6px; }}
     .stTabs [aria-selected="true"] {{ color: {T['text']} !important; border-bottom: 2px solid {T['accent']} !important; }}
 
     .matrix-wrap {{ overflow-x: auto; border: 1px solid {T['border']}; border-radius: { '0px' if T['radius']=='0px' else '10px' }; margin-top: 6px; background: {T['card_bg']}; }}
-    table.sales-matrix {{ width: 100%; border-collapse: collapse; font-size: 0.82rem; text-align: center; }}
+    table.sales-matrix {{ width: 100%; border-collapse: collapse; font-size: 0.84rem; text-align: center; }}
     table.sales-matrix th {{
         color: {T['text']}; border: 1px solid {T['border']};
-        padding: 5px 8px; font-weight: 700; white-space: nowrap;
+        padding: 6px 8px; font-weight: 700; white-space: nowrap;
     }}
     table.sales-matrix td {{
-        border: 1px solid {T['border']}; padding: 4px 8px; white-space: nowrap; height: 26px; color: {T['text']};
+        border: 1px solid {T['border']}; padding: 5px 8px; white-space: nowrap; height: 28px; color: {T['text']};
     }}
     table.sales-matrix td.floor-col {{
         background: {T['chip_bg']}; font-weight: 700; color: {T['text']};
@@ -316,7 +319,7 @@ st.markdown(f"""
         text-align: center; font-size: 1.05rem; font-weight: 800; color: #0F172A;
         padding: 14px 12px; background: #FFFFFF; border-bottom: 1px solid #E2E8F0;
     }}
-    table.struct-table {{ width: 100%; border-collapse: collapse; font-size: 0.9rem; text-align: center; }}
+    table.struct-table {{ width: 100%; border-collapse: collapse; font-size: 0.92rem; text-align: center; }}
     table.struct-table th {{
         background: #F4F6F9; color: #334155; font-weight: 700; padding: 12px 10px;
         border: 1px solid #E2E8F0; line-height: 1.35;
@@ -353,11 +356,12 @@ client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 BLDG_PALETTE = ["#F3F1EC", "#EFE7DA", "#E9EDF0", "#F2E8E5", "#E8ECE6", "#ECE8F0"]
 
 ROOM_BG_COLORS = {
+    "套房": "#E8E0F2",
     "1房": "#F2C6C6",
     "2房": "#F9DEC9",
     "3房": "#DCE8F7",
     "4房": "#E2F0D9",
-    "5房": "#E8E0F2",
+    "5房": "#E5E7EB",
 }
 
 _FULL_TO_HALF = str.maketrans(
@@ -399,6 +403,12 @@ def normalize_case_name(name):
         for k, v in ALIAS_MAP.items()
     }
     return norm_alias.get(s, s)
+
+
+def extract_room_label(layout_series):
+    """將格局中的房數標準化，並將 0房 統一改為 套房"""
+    s = layout_series.astype(str).str.extract(r"(\d+房)")[0].fillna("其他")
+    return s.replace({"0房": "套房"})
 
 
 def format_license_no(raw_no):
@@ -511,11 +521,44 @@ def parse_floor_num(f_str):
     return 0
 
 
+def create_styled_map(center, zoom, is_dark=False):
+    """建立極簡簡報風格底圖，並提供國土測繪、地籍分界與衛星影像切換"""
+    base_tile = "CartoDB dark_matter" if is_dark else "CartoDB positron"
+    m = folium.Map(
+        location=center,
+        zoom_start=zoom,
+        tiles=base_tile,
+        scrollWheelZoom=False,
+        control_scale=True,
+    )
+    folium.TileLayer(
+        tiles="https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}",
+        attr="內政部國土測繪中心",
+        name="國土測繪電子地圖",
+        overlay=False,
+    ).add_to(m)
+    folium.TileLayer(
+        tiles="https://wmts.nlsc.gov.tw/wmts/PHOTO2/default/GoogleMapsCompatible/{z}/{y}/{x}",
+        attr="內政部國土測繪中心",
+        name="正射衛星影像",
+        overlay=False,
+    ).add_to(m)
+    folium.TileLayer(
+        tiles="https://wmts.nlsc.gov.tw/wmts/LANDSECT/default/GoogleMapsCompatible/{z}/{y}/{x}",
+        attr="NLSC 地籍圖",
+        name="地籍分界",
+        overlay=True,
+        show=False,
+        opacity=0.65,
+    ).add_to(m)
+    return m
+
+
 def build_unit_type_summary(case_df):
     if case_df.empty or "格局" not in case_df.columns:
         return pd.DataFrame()
     tmp = case_df.copy()
-    tmp["房型"] = tmp["格局"].astype(str).str.extract(r"(\d+房)")[0].fillna("其他")
+    tmp["房型"] = extract_room_label(tmp["格局"])
     tmp["純建坪"] = tmp["建坪"] - tmp.get("車位坪", 0)
     total_cnt = len(tmp)
     grp = (
@@ -527,7 +570,9 @@ def build_unit_type_summary(case_df):
             平均總價=("總價(萬)", "mean"),
         )
     )
-    grp["_sort"] = grp["房型"].apply(lambda x: int(re.search(r"(\d+)", x).group(1)) if re.search(r"(\d+)", x) else 99)
+    grp["_sort"] = grp["房型"].apply(
+        lambda x: 0 if x == "套房" else (int(re.search(r"(\d+)", x).group(1)) if re.search(r"(\d+)", x) else 99)
+    )
     grp = grp.sort_values("_sort").drop(columns=["_sort"])
     grp["佔比(%)"] = (grp["成交戶數"] / total_cnt * 100).round(1)
     grp["平均純建坪"] = grp["平均純建坪"].round(1)
@@ -597,14 +642,13 @@ def analyze_sales_pacing(case_df, unit_summary_df):
     if case_df.empty or len(case_df) < 3:
         return []
     tmp = case_df.copy()
-    tmp["房型"] = tmp["格局"].astype(str).str.extract(r"(\d+房)")[0].fillna("其他")
+    tmp["房型"] = extract_room_label(tmp["格局"])
     tmp["純建坪"] = tmp["建坪"] - tmp.get("車位坪", 0)
     tmp["樓層數"] = tmp["樓層"].apply(parse_floor_num)
     tmp = tmp.sort_values("交易年月", ascending=True)
 
     insights = []
 
-    # 1. 主力去化產品
     if not unit_summary_df.empty:
         top_row = unit_summary_df.sort_values("成交戶數", ascending=False).iloc[0]
         insights.append(
@@ -612,7 +656,6 @@ def analyze_sales_pacing(case_df, unit_summary_df):
             f"佔全案成交 <b>{top_row['佔比(%)']:.1f}%</b>（{int(top_row['成交戶數'])} 筆）。"
         )
 
-    # 2. 首波先賣什麼坪數／房型（取前 30% 成交，至少 3 筆）
     early_n = max(int(len(tmp) * 0.3), 3)
     early_df = tmp.head(early_n)
     late_df = tmp.tail(max(len(tmp) - early_n, 1))
@@ -631,7 +674,6 @@ def analyze_sales_pacing(case_df, unit_summary_df):
         f"首波平均純建坪 <b>{early_ping:.1f} 坪</b> vs 後期 {late_ping:.1f} 坪，整體呈現「<b>{ping_trend}</b>」。"
     )
 
-    # 3. 單價梯度（小坪數單價溢價）
     if len(unit_summary_df) >= 2:
         hi_u = unit_summary_df.sort_values("平均單價", ascending=False).iloc[0]
         lo_u = unit_summary_df.sort_values("平均單價", ascending=True).iloc[0]
@@ -642,7 +684,6 @@ def analyze_sales_pacing(case_df, unit_summary_df):
                 f"較 <b>{lo_u['房型']}</b>（均 {lo_u['平均單價']:.1f} 萬/坪）高出 <b>{diff_u:.1f} 萬/坪</b>，符合低總價拉高單價的定價邏輯。"
             )
 
-    # 4. 樓層出貨節奏
     early_f = early_df[early_df["樓層數"] > 0]["樓層數"].mean()
     late_f = late_df[late_df["樓層數"] > 0]["樓層數"].mean()
     if pd.notna(early_f) and pd.notna(late_f):
@@ -1434,6 +1475,10 @@ def parse_moi_zip(content_bytes):
                             norm_case = extract_road_label(addr, dist_full)
                             raw_case = norm_case
 
+                    rm_cnt = row.get("建物現況格局-房", 0)
+                    hall_cnt = row.get("建物現況格局-廳", 0)
+                    layout_str = "套房" if str(rm_cnt).strip() in ("0", "0.0") else f"{rm_cnt}房{hall_cnt}廳"
+
                     cleaned_rows.append({
                         "交易類型": deal_type,
                         "建案名稱": norm_case,
@@ -1451,7 +1496,7 @@ def parse_moi_zip(content_bytes):
                         "車位坪": round(park_area, 2),
                         "扣車位單價": round(net_unit, 2),
                         "公設比(%)": public_ratio,
-                        "格局": f"{row.get('建物現況格局-房', 0)}房{row.get('建物現況格局-廳', 0)}廳",
+                        "格局": layout_str,
                         "備註": "+".join(tags) if tags else note[:20],
                         "是否排除": is_excluded,
                     })
@@ -1658,6 +1703,8 @@ if df.empty:
     st.stop()
 
 df["建案名稱"] = df["建案名稱"].apply(normalize_case_name)
+if "格局" in df.columns:
+    df["格局"] = df["格局"].astype(str).str.replace(r"^0房\d*廳?$", "套房", regex=True)
 for col in ["總價(萬)", "建坪", "扣車位單價", "車位價(萬)"]:
     if col in df.columns:
         df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -1795,7 +1842,7 @@ tab1, tab_matrix, tab2, tab3, tab4 = st.tabs(
 
 # === TAB 1：戰情總覽 ===
 with tab1:
-    row1_left, row1_right = st.columns([1.15, 0.85] if T["editorial"] else [1.05, 1.05], gap="small")
+    row1_left, row1_right = st.columns([1.1, 1.0] if T["editorial"] else [1.05, 1.05], gap="small")
 
     with row1_left:
         st.markdown(
@@ -1829,8 +1876,8 @@ with tab1:
     with row1_right:
         with st.container(border=True):
             st.markdown(
-                f"**{deal_mode}月度成交趨勢與單價走勢**  \n<span style='font-size:0.76rem;color:{T['muted']};'>"
-                f"{first_ym} – {latest_ym} 交易筆數與單價走勢</span>",
+                f"<span style='font-size:1.15rem;font-weight:800;color:{T['text']};'>{deal_mode}月度成交趨勢與單價走勢</span>  \n"
+                f"<span style='font-size:0.86rem;color:{T['muted']};'>{first_ym} – {latest_ym} 交易筆數與單價走勢</span>",
                 unsafe_allow_html=True,
             )
             monthly = (
@@ -1856,26 +1903,26 @@ with tab1:
                     y=monthly["平均單價"].round(1),
                     name="平均單價 (萬/坪)",
                     mode="lines+markers",
-                    line=dict(color=T["line_color"], width=2.2),
-                    marker=dict(size=6, color=T["card_bg"], line=dict(color=T["line_color"], width=2)),
+                    line=dict(color=T["line_color"], width=2.6),
+                    marker=dict(size=8, color=T["card_bg"], line=dict(color=T["line_color"], width=2.4)),
                     yaxis="y2",
                 )
             )
             fig.update_layout(
-                height=195,
+                height=275,
                 plot_bgcolor=T["card_bg"],
                 paper_bgcolor=T["card_bg"],
                 showlegend=False,
-                xaxis=dict(type="category", title="", tickfont=dict(size=10, color=T["muted"])),
-                yaxis=dict(title="", gridcolor=T["grid_color"], tickfont=dict(size=10, color=T["muted"])),
+                xaxis=dict(type="category", title="", tickfont=dict(size=12, color=T["muted"])),
+                yaxis=dict(title="", gridcolor=T["grid_color"], tickfont=dict(size=12, color=T["muted"])),
                 yaxis2=dict(
                     title="",
                     overlaying="y",
                     side="right",
                     showgrid=False,
-                    tickfont=dict(size=10, color=T["line_color"]),
+                    tickfont=dict(size=12, color=T["line_color"]),
                 ),
-                margin=dict(l=16, r=16, t=8, b=16),
+                margin=dict(l=24, r=24, t=12, b=24),
             )
             st.plotly_chart(fig, use_container_width=True)
 
@@ -1909,19 +1956,16 @@ with tab1:
                 if markers_data
                 else [25.0330, 121.5654]
             )
-            m = folium.Map(
-                location=center,
-                zoom_start=13 if selected_dists else 12,
-                tiles="https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}",
-                attr="內政部國土測繪中心",
-            )
+            m = create_styled_map(center, 13 if selected_dists else 12, is_dark=IS_DARK_THEME)
             for r, coord in markers_data:
                 color = get_price_color(r["平均單價"], q1, q2, q3)
+                pill_bg = "#131A2A" if IS_DARK_THEME else "#FFFFFF"
+                pill_fg = "#F8FAFC" if IS_DARK_THEME else "#1E293B"
                 tag_html = (
-                    f'<div style="display:inline-flex;align-items:center;gap:4px;background:#FFFFFF;'
-                    f'border:1.5px solid {color};border-radius:6px;padding:2px 6px;font-size:11px;'
-                    f'font-weight:700;color:#1E293B;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,0.18);">'
-                    f'<span style="width:7px;height:7px;border-radius:50%;background:{color};display:inline-block;"></span>'
+                    f'<div style="display:inline-flex;align-items:center;gap:5px;background:{pill_bg};'
+                    f'border:1.5px solid {color};border-radius:999px;padding:3px 9px;font-size:11.5px;'
+                    f'font-weight:700;color:{pill_fg};white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.18);">'
+                    f'<span style="width:8px;height:8px;border-radius:50%;background:{color};display:inline-block;"></span>'
                     f'{r["建案名稱"]}｜{r["平均單價"]:.1f}萬</div>'
                 )
                 folium.Marker(
@@ -1929,8 +1973,9 @@ with tab1:
                     tooltip=f"{r['建案名稱']}｜{r['平均單價']:.1f}萬/坪（{r['成交筆數']}戶）",
                     icon=folium.DivIcon(html=tag_html),
                 ).add_to(m)
-            st_folium(m, width=None, height=420, key=f"area_map_{deal_mode}", returned_objects=[])
-            st.caption(f"已定位 {len(markers_data)} / {min(len(proj_stats), 60)} 個標的（未命中者將不標示）。")
+            folium.LayerControl().add_to(m)
+            st_folium(m, width=None, height=440, key=f"area_map_{deal_mode}_{IS_DARK_THEME}", returned_objects=[])
+            st.caption(f"已定位 {len(markers_data)} / {min(len(proj_stats), 60)} 個標的（右上角可切換國土測繪／衛星／地籍圖）。")
 
             with st.expander("⚔️ 多案競品 PK 矩陣（一次勾選 2～6 案並排比較）", expanded=True):
                 pk_candidates = sorted(df["建案名稱"].dropna().unique().tolist())
@@ -2001,9 +2046,11 @@ with tab1:
                 area_by_room = []
                 if n_filtered > 0 and "格局" in case_df.columns:
                     tmp_df = case_df.copy()
-                    tmp_df["房數"] = tmp_df["格局"].astype(str).str.extract(r"(\d+房)")[0]
+                    tmp_df["房數"] = extract_room_label(tmp_df["格局"])
                     tmp_df["純建坪"] = tmp_df["建坪"] - tmp_df.get("車位坪", 0)
-                    for rm, grp in tmp_df.dropna(subset=["房數"]).groupby("房數"):
+                    for rm, grp in tmp_df.groupby("房數"):
+                        if rm == "其他":
+                            continue
                         a_min, a_max = grp["純建坪"].min(), grp["純建坪"].max()
                         if pd.notna(a_min) and a_max > 0:
                             area_by_room.append(
@@ -2187,33 +2234,58 @@ with tab1:
 
         with row2_right:
             with st.container(border=True):
-                st.markdown('<div class="spec-section-title">➢ 基地位置與地籍分界</div>', unsafe_allow_html=True)
+                st.markdown('<div class="spec-section-title">➢ 基地位置與生活圈（300m / 500m）</div>', unsafe_allow_html=True)
                 geo_map = load_json_cache(GEO_CACHE_FILE)
                 coord = geocode_address(
                     spec.get("基地位置", ""), district, geo_map, fallback_case_name=norm_selected_case
                 )
                 map_center = coord if coord else [25.0330, 121.5654]
-                mini_m = folium.Map(
-                    location=map_center,
-                    zoom_start=17 if coord else 13,
-                    tiles="https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}",
-                    attr="內政部國土測繪中心",
-                )
-                folium.TileLayer(
-                    tiles="https://wmts.nlsc.gov.tw/wmts/LANDSECT/default/GoogleMapsCompatible/{z}/{y}/{x}",
-                    attr="NLSC 地籍圖",
-                    name="地籍分界",
-                    overlay=True,
-                    opacity=0.6,
-                ).add_to(mini_m)
+                mini_m = create_styled_map(map_center, 16 if coord else 13, is_dark=IS_DARK_THEME)
                 if coord:
+                    # 300m（步行約4分）與 500m（步行約7分）半透明生活圈圓環
+                    folium.Circle(
+                        location=coord,
+                        radius=300,
+                        color=T["accent"],
+                        weight=1.6,
+                        dash_array="5,5",
+                        fill=True,
+                        fill_color=T["accent"],
+                        fill_opacity=0.10,
+                        tooltip="300m 生活圈（約步行 4 分鐘）",
+                    ).add_to(mini_m)
+                    folium.Circle(
+                        location=coord,
+                        radius=500,
+                        color="#64748B",
+                        weight=1.2,
+                        dash_array="4,6",
+                        fill=True,
+                        fill_color="#64748B",
+                        fill_opacity=0.04,
+                        tooltip="500m 生活圈（約步行 7 分鐘）",
+                    ).add_to(mini_m)
+                    pin_html = (
+                        f'<div style="display:inline-flex;align-items:center;gap:6px;background:#1E293B;'
+                        f'border:2px solid {T["accent"]};border-radius:999px;padding:4px 12px;'
+                        f'font-size:12px;font-weight:800;color:#FFFFFF;white-space:nowrap;'
+                        f'box-shadow:0 4px 12px rgba(0,0,0,0.32);">'
+                        f'<span style="width:9px;height:9px;border-radius:50%;background:{T["accent"]};display:inline-block;"></span>'
+                        f'{selected_case}｜{avg_unit:.1f}萬</div>'
+                    )
                     folium.Marker(
                         location=coord,
-                        tooltip=f"{selected_case}（{avg_unit:.1f}萬/坪）",
-                        icon=folium.Icon(color="darkred", icon="home"),
+                        tooltip=f"{selected_case}（均價 {avg_unit:.1f} 萬/坪）",
+                        icon=folium.DivIcon(html=pin_html),
                     ).add_to(mini_m)
                 folium.LayerControl().add_to(mini_m)
-                st_folium(mini_m, width=None, height=300, key=f"mini_map_{deal_mode}_{norm_selected_case}", returned_objects=[])
+                st_folium(
+                    mini_m,
+                    width=None,
+                    height=320,
+                    key=f"mini_map_{deal_mode}_{norm_selected_case}_{IS_DARK_THEME}",
+                    returned_objects=[],
+                )
                 if not coord:
                     st.caption("※ 尚未取得此案精準座標，目前已顯示預設中心，可於下方手動修正。")
                 with st.expander("📍 手動修正此建案座標（貼上 Google Maps 經緯度）"):
