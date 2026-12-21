@@ -2441,6 +2441,8 @@ current_roc = datetime.now().year - 1911
 
 # --- 側邊欄 ---
 with st.sidebar:
+    if df_raw.empty:
+        st.info(f"請展開左側欄點擊「🔄 一鍵同步雙北實登＋建照使照 (114–{current_roc}年)」載入資料。")
     st.markdown("### 🎨 簡報版型切換（5 種）")
     chosen_theme = st.selectbox(
         "選擇視覺風格",
