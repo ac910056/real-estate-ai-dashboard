@@ -74,9 +74,12 @@ TPE_LIC_URLS = [
 ]
 
 EXTERNAL_SOURCES = [
+    ("臺北地政雲 ↗", "https://cloud.land.taipei/"),
+    ("台北地政找房+ ↗", "https://dora.land.taipei/"),
+    ("新北不動產愛連網 ↗", "https://landire.land.moi.gov.tw/"),
+    ("內政部不動產交易實價查詢服務網 ↗", "https://lvr.land.moi.gov.tw/"),
+    ("158空間資訊網 ↗", "https://www.158.moi.gov.tw/"),
     ("內政部不動產資訊平台（指數/負擔）", "https://pip.moi.gov.tw/"),
-    ("臺北地政雲 / 地政找房+", "https://cloud.land.taipei/"),
-    ("新北不動產愛連網", "https://landire.land.moi.gov.tw/"),
     ("新北建物套繪圖台 (GeoViewer)", NTPC_GEOVIEWER_URL),
     ("臺北市建管處執照存根查詢", "https://dba.gov.taipei/"),
 ]
@@ -873,7 +876,7 @@ def export_3slide_pptx(
         _add_rect_bar(slide, Inches(0.50), Inches(0.79), Inches(12.33), Inches(0.014), "E2E8F0")
 
     # ==========================================================
-    # 第 1 頁：左圖右表（版型/字體/大小/距離優化、右移對齊、中英間距加寬、特色深色）
+    # 第 1 頁：左圖右表
     # ==========================================================
     s1 = prs.slides.add_slide(blank)
     add_header(s1, case_name)
@@ -898,7 +901,7 @@ def export_3slide_pptx(
     rh_en.font.color.rgb = RGBColor(0xB8, 0x97, 0x58)
 
     hl_keys = ("投資興建", "基地面積", "樓層規劃", "棟戶規劃", "坪數規劃", "成交價格", "推案時間")
-    safe_specs = list(spec_lines) if spec_lines else ["建照/使照號碼：待確認"]
+    safe_specs = list(spec_lines) if spec_lines else ["建照/使照號碼：待補齊"]
     n_specs = len(safe_specs)
     spec_tbl_top = Inches(1.35)
     spec_tbl_h = Inches(4.40)
@@ -1026,7 +1029,7 @@ def export_3slide_pptx(
         pr2.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
 
     # ==========================================================
-    # 第 2 頁：原生可編輯銷控表（依戶型數動態放大字體、圖例置頂、移除「可編輯」）
+    # 第 2 頁：原生可編輯銷控表
     # ==========================================================
     s2 = prs.slides.add_slide(blank)
     add_header(s2, case_name)
@@ -1139,7 +1142,7 @@ def export_3slide_pptx(
             cur_r += 1
 
     # ==========================================================
-    # 第 3 頁：結構表拉高變大＋標題放大＋實價登錄分析＋右下洞察字級縮小
+    # 第 3 頁：結構表＋實價登錄分析＋右下洞察
     # ==========================================================
     s3 = prs.slides.add_slide(blank)
     add_header(s3, case_name)
@@ -1570,33 +1573,6 @@ def calc_absorption_and_supply(case_df, backup_spec, rc, avg_monthly_sales):
             out["est_supply"] = max(nums)
             out["mos"] = round(out["est_supply"] / avg_monthly_sales, 1)
     return out
-
-
-def build_presentation_copy(
-    display_title, deal_mode, district, n_filtered, avg_unit, min_unit, max_unit,
-    avg_total, park_avg, avg_monthly_sales, first_ym, latest_ym, abs_info, fp_info
-):
-    lines = [
-        f"【{display_title}｜{deal_mode}實價登錄摘要】",
-        f"・區域與期間：{district}｜{first_ym} ～ {latest_ym}",
-        f"・交易表現：累計揭露 {n_filtered} 筆，平均月去化 {avg_monthly_sales:.1f} 戶/月",
-        f"・成交價格：扣車位均價 {avg_unit:.1f} 萬/坪（區間 {min_unit:.1f}–{max_unit:.1f} 萬/坪），平均總價 {avg_total:,.0f} 萬",
-    ]
-    if park_avg > 0:
-        lines.append(f"・車位行情：平均車位價 {park_avg:.0f} 萬")
-    if abs_info.get("total_units"):
-        lines.append(
-            f"・去化進度：備查 {abs_info['total_units']} 戶，實登去化率約 {abs_info['absorption_rate']}%（推估剩餘 {abs_info['remaining_units']} 戶）"
-        )
-    if fp_info:
-        lines.append(
-            f"・樓層價差：平均每升 1 層約 {fp_info['slope']:+.2f} 萬/坪（高樓均 {fp_info['high_avg']} 萬 vs 低樓均 {fp_info['low_avg']} 萬，價差 {fp_info['spread_pct']:+.1f}%）"
-        )
-    if abs_info.get("mos"):
-        lines.append(
-            f"・轉售賣壓：三大平台單一平台最高待售約 {abs_info['est_supply']} 戶，推估待售去化月數約 {abs_info['mos']} 個月"
-        )
-    return "\n".join(lines)
 
 
 def save_and_diff_snapshot(combined_df):
@@ -2032,7 +2008,6 @@ def match_license(case_name, district, addr, target_floor, lic_df, lic_map, manu
     if cand.empty:
         return None, pd.DataFrame(), "not_found"
 
-    # 雙軌比對：優先使用照，找不到則保留建照（不直接丟掉）
     if "lic_type" in cand.columns and (cand["lic_type"] == "使照").any():
         cand_use = cand[cand["lic_type"] == "使照"]
     else:
@@ -2286,13 +2261,13 @@ def build_styled_excel(
         ("平均單價（扣車位）", f"{case_df['扣車位單價'].mean():.2f} 萬/坪" if len(case_df) > 0 else "-"),
         ("車位均價", f"{park_series.mean():.1f} 萬" if len(park_series) > 0 else "-"),
         ("三向對帳結果", "；".join(audit_issues) if audit_issues else "通過（無異常）"),
-        ("資料來源", "內政部實價登錄 + 176351 預售備查 + 雙北建照/使照 + 人工/AI覆寫"),
+        ("資料來源", "內政部實價登錄 + 176351 預售備查 + 雙北建照/使照 + 臺北地政雲/找房+ + 新北愛連網 + 158空間資訊網"),
     ]
     for idx, (k, v) in enumerate(audit_rows, start=1):
         ws3.cell(row=idx, column=1, value=k).font = Font(name="Microsoft JhengHei", size=10, bold=True)
         ws3.cell(row=idx, column=2, value=v).font = Font(name="Microsoft JhengHei", size=10)
     ws3.column_dimensions["A"].width = 22
-    ws3.column_dimensions["B"].width = 64
+    ws3.column_dimensions["B"].width = 88
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -2532,6 +2507,12 @@ with st.sidebar:
     exclude_bad = st.checkbox("排除一樓店面與解約戶", value=True)
     exclude_special = st.checkbox("排除特殊戶（露/特/裝）", value=False)
 
+    st.divider()
+    st.markdown("### 官方資料來源")
+    src_cols = st.columns(2)
+    for idx, (label, url) in enumerate(EXTERNAL_SOURCES[:5]):
+        src_cols[idx % 2].link_button(label, url, use_container_width=True)
+
 df_raw = st.session_state.get("live_df", pd.DataFrame())
 ntpc_lic_df = st.session_state.get("ntpc_lic_df", pd.DataFrame())
 tpe_lic_df = st.session_state.get("tpe_lic_df", pd.DataFrame())
@@ -2718,7 +2699,6 @@ map_img_path = (
     else None
 )
 
-# 4 層自動補齊順序：執照 → 176351 備查 → 實登反推 → AI/人工覆寫
 lic_no = format_license_no(
     (matched_lic.get("license_number", "") if matched_lic else "")
     or backup_spec.get("建照/使照號碼", "")
@@ -2839,7 +2819,7 @@ if not is_area_view and n_filtered > 0:
         grid[u] = col_vals
     matrix_export_df = pd.DataFrame(grid, index=[f"{f}F" for f in range(max_f_val, 0, -1)])
 
-tab1, tab_matrix, tab2, tab3, tab4 = st.tabs(["戰情總覽", "銷控表與銷售分析", "交易明細", "地產新聞", "AI 報告輔助"])
+tab1, tab_matrix, tab2, tab3 = st.tabs(["戰情總覽", "銷控表與銷售分析", "交易明細", "地產新聞"])
 
 # === TAB 1：戰情總覽 ===
 with tab1:
@@ -3130,9 +3110,9 @@ with tab1:
                         if st.form_submit_button("💾 鎖定執照資料", use_container_width=True):
                             clean_no = format_license_no(in_lic_no)
                             if clean_no:
-                                lic_map[norm_case_key := norm_selected_case] = clean_no
+                                lic_map[norm_selected_case] = clean_no
                                 save_json_cache(LIC_MAP_FILE, lic_map)
-                                manual_lic_meta[norm_case_key] = {
+                                manual_lic_meta[norm_selected_case] = {
                                     "license_number": clean_no,
                                     "lic_type": in_lic_type,
                                     "issue_date": in_issue.strip(),
@@ -3364,6 +3344,11 @@ with tab1:
                     use_container_width=True,
                 )
 
+                st.markdown('<div class="spec-section-title">➢ 官方資料來源</div>', unsafe_allow_html=True)
+                o_cols = st.columns(2)
+                for idx, (label, url) in enumerate(EXTERNAL_SOURCES[:5]):
+                    o_cols[idx % 2].link_button(label, url, use_container_width=True)
+
 # === TAB 2：獨立「銷控表與銷售分析」分頁 ===
 with tab_matrix:
     if is_area_view:
@@ -3524,42 +3509,3 @@ with tab3:
             f"[https://news.google.com/search?q=](https://news.google.com/search?q=){urllib.parse.quote(search_target)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant",
             use_container_width=True,
         )
-
-# === TAB 5：AI 報告輔助 ===
-with tab4:
-    st.markdown("##### 📋 一鍵複製簡報分段文案")
-    copy_text = build_presentation_copy(
-        display_title,
-        deal_mode,
-        district,
-        n_filtered,
-        avg_unit,
-        min_unit,
-        max_unit,
-        avg_total,
-        park_avg,
-        avg_monthly_sales,
-        first_ym,
-        latest_ym,
-        abs_info,
-        fp_info,
-    )
-    st.code(copy_text, language="text")
-
-    if st.button("✨ 生成 150 字內 AI 簡報摘要", use_container_width=True):
-        if not client:
-            st.warning("請先設定 GEMINI_API_KEY。")
-        else:
-            try:
-                res = client.models.generate_content(
-                    model="gemini-3.5-flash-lite",
-                    contents=f"請用150字內、精煉沉穩的語氣總結以下數據：\n{copy_text}",
-                )
-                st.success(res.text)
-            except Exception as e:
-                st.error(f"生成失敗：{e}")
-
-    st.divider()
-    st.markdown("##### 官方圖台與總體統計快連")
-    for label, url in EXTERNAL_SOURCES:
-        st.link_button(label, url, use_container_width=True)
