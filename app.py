@@ -346,7 +346,7 @@ banner_css = (
 st.markdown(f"""
 <style>
     .stApp {{ background-color: {T['app_bg']}; color: {T['text']}; font-family: {T['font_family']}; }}
-    .block-container {{ padding: 1.8rem 1.8rem 1.8rem 1.8rem !important; max-width: 100% !important; }}
+    .block-container {{ padding: 3.6rem 1.8rem 1.8rem 1.8rem !important; max-width: 100% !important; }}
     div[data-testid="stVerticalBlock"] {{ gap: 0.6rem; }}
 
     .brand-banner {{ {banner_css} }}
