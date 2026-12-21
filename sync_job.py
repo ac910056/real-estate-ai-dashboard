@@ -34,6 +34,13 @@ def fmt_license_no(raw_no: str) -> str:
     return f"{m.group(1)}第{m.group(2)}號" if m else s
 
 
+def safe_str(val) -> str:
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return ""
+    s = str(val).strip()
+    return "" if s.lower() in ("nan", "none", "<na>") else s
+
+
 def sb_headers(prefer: str = ""):
     h = {
         "apikey": SUPABASE_KEY,
@@ -84,19 +91,24 @@ def fetch_176351_df() -> pd.DataFrame:
                 return pd.DataFrame()
 
     z = zipfile.ZipFile(io.BytesIO(resp.content))
-    names = z.namelist()
-    print(f"   ZIP 內檔案: {names[:10]}")
+    names = [n for n in z.namelist() if n.lower().endswith("buildcase.csv")]
+    target_names = [n for n in names if n.lower().startswith(("a_", "f_"))]
+    print(f"   雙北 buildcase CSV: {target_names}")
     frames = []
-    for name in names:
-        if not name.lower().endswith(".csv"):
-            continue
+    for name in target_names:
         raw = z.read(name)
         for enc in ("utf-8-sig", "cp950", "big5"):
             try:
-                tmp = pd.read_csv(io.BytesIO(raw), encoding=enc, engine="python", on_bad_lines="skip")
+                tmp = pd.read_csv(
+                    io.BytesIO(raw),
+                    encoding=enc,
+                    dtype=str,
+                    engine="python",
+                    on_bad_lines="skip",
+                )
                 if not tmp.empty:
                     tmp.columns = [str(c).strip() for c in tmp.columns]
-                    tmp["__src_file"] = name
+                    tmp["__src_file"] = name.lower()
                     frames.append(tmp)
                     break
             except Exception:
@@ -107,8 +119,8 @@ def fetch_176351_df() -> pd.DataFrame:
 def pick_col(row, cols, *kws) -> str:
     for c in cols:
         if any(k in str(c) for k in kws):
-            v = str(row.get(c, "")).strip()
-            if v and v.lower() != "nan":
+            v = safe_str(row.get(c, ""))
+            if v:
                 return v
     return ""
 
@@ -149,41 +161,32 @@ def main():
         return
 
     cols = list(df_176.columns)
-    print(f"   原始總筆數: {len(df_176)}")
-    print(f"   實際欄位名稱: {cols}")
-
-    target_cols = [
-        c
-        for c in cols
-        if any(k in str(c) for k in ("縣市", "市區", "行政區", "坐落", "座落", "地址", "__src_file"))
-    ]
-    if target_cols:
-        combined = df_176[target_cols].astype(str).agg(" ".join, axis=1)
-        mask = combined.str.contains("台北|臺北|新北", na=False)
-        df_176 = df_176[mask].copy()
-    print(f"   篩選雙北後筆數: {len(df_176)}")
+    print(f"   雙北 buildcase 原始筆數: {len(df_176)}")
 
     now_iso = datetime.now(timezone.utc).isoformat()
     by_key = {}
     for _, row in df_176.iterrows():
-        raw_name = pick_col(row, cols, "建案名稱", "案名", "社區名稱", "名稱")
+        raw_name = pick_col(row, cols, "建案名稱", "案名", "社區名稱")
         if not raw_name:
             continue
         ck = norm_case_key(raw_name)
         if not ck or ck in locked_keys:
             continue
 
-        above_f = pick_col(row, cols, "地上層數", "樓層")
-        below_f = pick_col(row, cols, "地下層數")
+        src = safe_str(row.get("__src_file", ""))
+        city = "臺北市" if src.startswith("a_") else ("新北市" if src.startswith("f_") else "")
+        layers_info = pick_col(row, cols, "層棟戶數", "地上層數", "樓層")
+        total_units = pick_col(row, cols, "戶數", "棟戶", "層棟戶數")
+
         by_key[ck] = {
             "case_key": ck,
-            "city": pick_col(row, cols, "縣市"),
+            "city": city,
             "district": pick_col(row, cols, "鄉鎮市區", "行政區"),
             "license_no": fmt_license_no(pick_col(row, cols, "建造執照", "使用執照", "執照號碼", "建照")),
-            "land_no": pick_col(row, cols, "基地坐落", "座落基地", "地號", "基地"),
+            "land_no": pick_col(row, cols, "坐落基地", "基地坐落", "地號", "土地位置"),
             "builder": pick_col(row, cols, "起造人", "投資興建", "建設"),
-            "floors": f"地上{above_f}層 / 地下{below_f}層" if (above_f and below_f) else above_f,
-            "total_units": pick_col(row, cols, "戶數", "棟戶"),
+            "floors": layers_info,
+            "total_units": total_units,
             "escrow_bank": pick_col(row, cols, "履約擔保", "信託"),
             "source_tag": "moi_176351",
             "updated_at": now_iso,
