@@ -658,9 +658,20 @@ def _add_rect_bar(slide, left, top, width, height, fill_hex):
 
 
 def _clear_slide_placeholders(slide):
-    """清除模板頁上的預設佔位符文字框，保留背景與母片 Logo。"""
+    """清除範例頁上的舊資料（文字框、表格、舊照片與佔位符），但保留母片背景與頂部 Logo/裝飾線。"""
     for shape in list(slide.shapes):
-        if shape.is_placeholder:
+        # 保留「母片」層的東西不會出現在 slide.shapes；這裡只會動到「這頁上貼的舊資料」
+        # 若你的 Logo 或頁首線是直接貼在投影片左上/右上角（top < 0.78 吋），會自動保留不刪
+        try:
+            top_in = shape.top / 914400  # EMU 轉英吋
+        except Exception:
+            top_in = 1.0
+
+        # 只要是內容區的文字框、表格、圖片，或任何佔位符，全部清掉避免疊字
+        if shape.is_placeholder or shape.has_table or shape.has_text_frame or shape.shape_type == 13:  # 13 = PICTURE
+            if top_in < 0.78 and not shape.has_table:
+                # 頂部 0.78 吋以內的標題/Logo 區保留不動（若你的舊標題也想換掉，把這個 if 拿掉即可）
+                continue
             sp = shape._element
             sp.getparent().remove(sp)
 
