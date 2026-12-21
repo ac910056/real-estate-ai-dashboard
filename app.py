@@ -178,6 +178,30 @@ def sb_insert_row(table: str, row: dict) -> bool:
         return False
 
 
+@st.cache_data(ttl=600)
+def load_supabase_projects_map() -> dict:
+    if not SUPABASE_REST_URL or not SUPABASE_KEY:
+        return {}
+    try:
+        resp = requests.get(
+            f"{SUPABASE_REST_URL}/projects",
+            params={"select": "*", "limit": "5000"},
+            headers=_sb_headers(),
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            return {}
+        out = {}
+        for row in resp.json():
+            ck = str(row.get("case_key") or "").strip().translate(_FULL_TO_HALF)
+            ck = re.sub(r"\s+", "", ck)
+            if ck:
+                out[ck] = row
+        return out
+    except Exception:
+        return {}
+
+
 # --- 5 種簡報版型主題定義 ---
 THEMES = {
     "建築簡報暖白風（現行）": {
@@ -2719,7 +2743,11 @@ with st.sidebar:
     st.divider()
     st.markdown("### 資料管理")
     st.caption("📄 PPT 匯出：純白極簡 3 頁版（免模板）")
-    st.caption(f"🗄️ Supabase 閉環：{'已連線' if SUPABASE_REST_URL and SUPABASE_KEY else '未設定'}")
+    sb_projects_map = load_supabase_projects_map()
+    st.caption(
+        f"🗄️ Supabase 閉環：{'已連線' if SUPABASE_REST_URL and SUPABASE_KEY else '未設定'}"
+        + (f"（projects：{len(sb_projects_map)} 案）" if sb_projects_map else "（projects 未連線）")
+    )
 
     for label, path in [
         ("⚡ 實登快取", CACHE_FILE),
