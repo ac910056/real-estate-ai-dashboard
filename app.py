@@ -38,6 +38,7 @@ st.set_page_config(
     layout="wide",
 )
 
+TEMPLATE_FILE = "template.pptx"
 CACHE_FILE = "moi_dual_taipei_cache.pkl"
 NTPC_LIC_CACHE = "ntpc_licenses_cache.pkl"
 TPE_LIC_CACHE = "tpe_licenses_cache.pkl"
@@ -656,6 +657,14 @@ def _add_rect_bar(slide, left, top, width, height, fill_hex):
     return shape
 
 
+def _clear_slide_placeholders(slide):
+    """清除模板頁上的預設佔位符文字框，保留背景與母片 Logo。"""
+    for shape in list(slide.shapes):
+        if shape.is_placeholder:
+            sp = shape._element
+            sp.getparent().remove(sp)
+
+
 def export_3slide_pptx(
     case_name,
     spec_lines,
@@ -671,13 +680,23 @@ def export_3slide_pptx(
     avg_unit=0.0,
     latest_roc_yr=115,
     case_df=None,
+    template_path=TEMPLATE_FILE,
 ):
     if not PPTX_AVAILABLE:
         return None
-    prs = Presentation()
+
+    use_template = bool(template_path and os.path.exists(template_path))
+    prs = Presentation(template_path) if use_template else Presentation()
     prs.slide_width = Inches(13.333)
     prs.slide_height = Inches(7.5)
-    blank = prs.slide_layouts[6]
+    blank = prs.slide_layouts[6] if len(prs.slide_layouts) > 6 else prs.slide_layouts[0]
+
+    def get_or_add_slide(idx):
+        if use_template and idx < len(prs.slides):
+            slide = prs.slides[idx]
+            _clear_slide_placeholders(slide)
+            return slide
+        return prs.slides.add_slide(blank)
 
     def add_header(slide, title_text, right_sub="Market Overview"):
         bar = slide.shapes.add_textbox(Inches(0.5), Inches(0.22), Inches(8.5), Inches(0.52))
@@ -701,11 +720,37 @@ def export_3slide_pptx(
 
         _add_rect_bar(slide, Inches(0.5), Inches(0.76), Inches(12.33), Inches(0.015), "CBD5E1")
 
-    # 第 1 頁：左欄基本資料＋個案特色；右欄上＝3D 外觀透視圖、下＝基地小地圖
-    s1 = prs.slides.add_slide(blank)
+    # 第 1 頁：左欄（上＝3D 外觀透視圖、下＝基地小地圖）；右欄（基本資料＋個案特色）
+    s1 = get_or_add_slide(0)
     add_header(s1, case_name)
 
-    info_box = s1.shapes.add_textbox(Inches(0.5), Inches(0.95), Inches(6.25), Inches(6.15))
+    img_x = Inches(0.5)
+    img_w = Inches(5.85)
+    if perspective_path and os.path.exists(perspective_path):
+        s1.shapes.add_picture(perspective_path, img_x, Inches(0.95), width=img_w)
+    else:
+        _add_rect_bar(s1, img_x, Inches(0.95), img_w, Inches(3.25), "F1F5F9")
+        ph = s1.shapes.add_textbox(img_x, Inches(2.35), img_w, Inches(0.5))
+        pp = ph.text_frame.paragraphs[0]
+        pp.alignment = PP_ALIGN.CENTER
+        pp.text = "［3D 外觀透視圖待插入］"
+        pp.font.name = "Microsoft JhengHei"
+        pp.font.size = Pt(12)
+        pp.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+
+    if map_path and os.path.exists(map_path):
+        s1.shapes.add_picture(map_path, img_x, Inches(4.40), width=img_w)
+    else:
+        _add_rect_bar(s1, img_x, Inches(4.40), img_w, Inches(2.65), "F1F5F9")
+        ph2 = s1.shapes.add_textbox(img_x, Inches(5.50), img_w, Inches(0.5))
+        pp2 = ph2.text_frame.paragraphs[0]
+        pp2.alignment = PP_ALIGN.CENTER
+        pp2.text = "［基地小地圖待插入］"
+        pp2.font.name = "Microsoft JhengHei"
+        pp2.font.size = Pt(12)
+        pp2.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+
+    info_box = s1.shapes.add_textbox(Inches(6.65), Inches(0.95), Inches(6.18), Inches(6.15))
     itf = info_box.text_frame
     itf.word_wrap = True
     p0 = itf.paragraphs[0]
@@ -743,32 +788,8 @@ def export_3slide_pptx(
             p.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
             p.space_after = Pt(3)
 
-    if perspective_path and os.path.exists(perspective_path):
-        s1.shapes.add_picture(perspective_path, Inches(6.95), Inches(0.95), width=Inches(5.88))
-    else:
-        _add_rect_bar(s1, Inches(6.95), Inches(0.95), Inches(5.88), Inches(3.25), "F1F5F9")
-        ph = s1.shapes.add_textbox(Inches(6.95), Inches(2.35), Inches(5.88), Inches(0.5))
-        pp = ph.text_frame.paragraphs[0]
-        pp.alignment = PP_ALIGN.CENTER
-        pp.text = "［3D 外觀透視圖待插入］"
-        pp.font.name = "Microsoft JhengHei"
-        pp.font.size = Pt(12)
-        pp.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
-
-    if map_path and os.path.exists(map_path):
-        s1.shapes.add_picture(map_path, Inches(6.95), Inches(4.40), width=Inches(5.88))
-    else:
-        _add_rect_bar(s1, Inches(6.95), Inches(4.40), Inches(5.88), Inches(2.65), "F1F5F9")
-        ph2 = s1.shapes.add_textbox(Inches(6.95), Inches(5.50), Inches(5.88), Inches(0.5))
-        pp2 = ph2.text_frame.paragraphs[0]
-        pp2.alignment = PP_ALIGN.CENTER
-        pp2.text = "［基地小地圖待插入］"
-        pp2.font.name = "Microsoft JhengHei"
-        pp2.font.size = Pt(12)
-        pp2.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
-
     # 第 2 頁：實價登錄銷控表（含銷售摘要列、戶別坪數、總價區間）
-    s2 = prs.slides.add_slide(blank)
+    s2 = get_or_add_slide(1)
     add_header(s2, case_name)
 
     kpi_bar = s2.shapes.add_textbox(Inches(0.5), Inches(0.84), Inches(12.33), Inches(0.32))
@@ -816,7 +837,7 @@ def export_3slide_pptx(
             cur_r += 1
 
     # 第 3 頁：戶型成交結構表（含藍色進度條＋合計列）＋分期分析卡片
-    s3 = prs.slides.add_slide(blank)
+    s3 = get_or_add_slide(2)
     add_header(s3, case_name)
 
     if struct_df is not None and not struct_df.empty:
@@ -1968,6 +1989,11 @@ with st.sidebar:
 
     st.divider()
     st.markdown("### 資料管理")
+    if os.path.exists(TEMPLATE_FILE):
+        st.caption(f"📄 PPT 模板：已偵測到 `{TEMPLATE_FILE}`")
+    else:
+        st.caption(f"📄 PPT 模板：未偵測到 `{TEMPLATE_FILE}`（將使用內建版型）")
+
     for label, path in [
         ("⚡ 實登快取", CACHE_FILE),
         ("📋 176351 備查快取", PRESALE_BACKUP_CACHE),
@@ -2512,6 +2538,7 @@ with tab1:
                         avg_unit=avg_unit,
                         latest_roc_yr=latest_roc_yr,
                         case_df=case_df,
+                        template_path=TEMPLATE_FILE,
                     )
                     st.download_button(
                         "📊 一鍵匯出 3 頁版 PPTX",
