@@ -2840,13 +2840,6 @@ with st.sidebar:
         run_full_sync(current_roc)
         st.rerun()
         
-    if not presale_backup_df.empty:
-        with st.expander("🔍 176351 預售備查實際資料抽樣（前 5 筆）"):
-            st.write("欄位：", list(presale_backup_df.columns))
-            st.dataframe(presale_backup_df.head(5), use_container_width=True)
-    else:
-        st.caption("⚠️ presale_backup_df 目前為空（尚未成功抓到 176351 ZIP）")
-
     if st.button("☁️ 推送目前設定至 Supabase", use_container_width=True):
         ok1 = sb_upsert_rows("case_spec_overrides", [{"case_key": k, "payload": v} for k, v in spec_overrides.items()], "case_key") if spec_overrides else True
         ok2 = sb_upsert_rows("license_map", [{"case_key": k, "license_no": v} for k, v in lic_map.items()], "case_key") if lic_map else True
