@@ -2675,7 +2675,8 @@ def fetch_moi_opendata(existing_df=None):
                             dfs.append(part)
                             n_pre = int((part["交易類型"] == "預售").sum())
                             n_res = int((part["交易類型"] == "成屋").sum())
-                            ok_list.append(f"{label}(預售{n_pre}/成屋{n_res}, 略過{skipped})")
+                            ym_min, ym_max = part["交易年月"].min(), part["交易年月"].max()
+                            ok_list.append(f"{label}({ym_min}~{ym_max}, 預{n_pre}/成{n_res})")
                             success = True
                             break
                         last_err = f"無資料(略過{skipped})"
@@ -2701,15 +2702,33 @@ def fetch_moi_opendata(existing_df=None):
         return existing_df if (existing_df is not None and not existing_df.empty) else pd.DataFrame()
     if existing_df is not None and not existing_df.empty:
         dfs.insert(0, existing_df)
+
     combined = pd.concat(dfs, ignore_index=True)
     combined, resale_matched = match_resale_to_presale_case(combined)
     before_cnt = len(combined)
-    combined = combined.drop_duplicates(
-        subset=["交易類型", "建案名稱", "門牌", "原始棟及號", "戶號", "樓層", "交易年月", "總價(萬)", "建坪"]
+
+    # 僅用交易身分去重，避免改名或重算吃掉合法筆數
+    dedup_key = combined.apply(
+        lambda r: (
+            r.get("交易類型", ""),
+            str(r.get("門牌", "")).strip(),
+            str(r.get("原始棟及號", "")).strip() or f"{r.get('總價(萬)', '')}_{r.get('建坪', '')}",
+            str(r.get("樓層", "")).strip(),
+            str(r.get("交易年月", "")).strip(),
+        ),
+        axis=1,
     )
+    dup_mask = dedup_key.duplicated(keep="last")
+    if dup_mask.any():
+        try:
+            combined[dup_mask].to_csv("sync_dedup_audit.csv", index=False, encoding="utf-8-sig")
+        except Exception:
+            pass
+    combined = combined[~dup_mask].copy()
     after_cnt = len(combined)
+
     st.caption(
-        f"對帳摘要：略過 {total_skipped} 列｜成屋歸戶 {resale_matched} 筆｜去重 {before_cnt} → {after_cnt} 筆"
+        f"對帳摘要：略過 {total_skipped} 列｜成屋歸戶 {resale_matched} 筆｜去重 {before_cnt} → {after_cnt} 筆（明細存 sync_dedup_audit.csv）"
     )
     diff_msg = save_and_diff_snapshot(combined)
     if diff_msg:
