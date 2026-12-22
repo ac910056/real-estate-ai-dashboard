@@ -407,34 +407,6 @@ st.markdown(f"""
     .mini-val {{ font-size: 1.18rem; font-weight: 800; color: {T['text']}; }}
     .mini-unit {{ font-size: 0.80rem; font-weight: 500; color: {T['muted']}; margin-left: 3px; }}
 
-    .intel-panel {{
-        background: {T['card_bg']}; border: 1px solid {T['border']}; border-radius: {T['radius']};
-        padding: 18px 22px; box-shadow: {T['shadow']}; margin-top: 4px;
-    }}
-    .intel-head {{ display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }}
-    .intel-title {{ font-size: 1.08rem; font-weight: 800; color: {T['text']}; }}
-    .intel-sub {{ font-size: 0.82rem; color: {T['muted']}; }}
-    .intel-badge {{
-        background: {T['tag_bg']}; color: {T['tag_fg']}; border: 1px solid {T['border']};
-        font-size: 0.82rem; font-weight: 800; padding: 4px 12px; border-radius: 999px;
-    }}
-    .intel-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }}
-    .intel-card {{
-        background: {T['chip_bg']}; border: 1px solid {T['border']};
-        border-radius: 10px; padding: 13px 15px;
-    }}
-    .intel-k {{ font-size: 0.80rem; color: {T['muted']}; font-weight: 700; }}
-    .intel-v {{ font-size: 1.12rem; font-weight: 800; color: {T['text']}; margin-top: 5px; line-height: 1.3; }}
-    .intel-d {{ font-size: 0.78rem; color: {T['muted']}; margin-top: 4px; }}
-
-    .lic-grid {{ display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin: 8px 0 12px 0; }}
-    .lic-card {{
-        background: {T['chip_bg']}; border: 1px solid {T['border']};
-        border-radius: 8px; padding: 10px 13px;
-    }}
-    .lic-k {{ font-size: 0.74rem; color: {T['muted']}; font-weight: 700; }}
-    .lic-v {{ font-size: 0.94rem; font-weight: 800; color: {T['text']}; margin-top: 2px; }}
-
     .spec-section-title {{
         font-size: 0.98rem; font-weight: 800; color: {T['spec_title']};
         margin: 10px 0 5px 0; display: flex; align-items: center; gap: 6px;
@@ -1770,41 +1742,6 @@ def calc_floor_premium(case_df):
     }
 
 
-def calc_market_reading(df_mode_all, case_df, norm_case_name, district, latest_ym):
-    if df_mode_all.empty or case_df.empty:
-        return {}
-    proj_stats = (
-        df_mode_all.groupby("建案名稱", as_index=False)
-        .agg(行政區=("行政區", "first"), 均價=("扣車位單價", "mean"), 筆數=("門牌", "count"))
-    )
-    case_avg = float(case_df["扣車位單價"].mean())
-    dist_stats = proj_stats[proj_stats["行政區"] == district].sort_values("均價", ascending=False).reset_index(drop=True)
-    rank_str = "-"
-    dist_diff_str = "-"
-    if not dist_stats.empty:
-        total_in_dist = len(dist_stats)
-        hit = dist_stats[dist_stats["建案名稱"] == norm_case_name]
-        if not hit.empty:
-            rank = int(hit.index[0]) + 1
-            rank_str = f"第 {rank} / {total_in_dist}"
-        dist_avg = float(dist_stats["均價"].mean())
-        if dist_avg > 0:
-            diff_pct = (case_avg / dist_avg - 1) * 100
-            direction = "高於" if diff_pct >= 0 else "低於"
-            dist_diff_str = f"{direction}區域均價 {abs(diff_pct):.1f}%"
-
-    addr_txt = str(case_df["門牌"].dropna().astype(str).mode().iloc[0]) if not case_df["門牌"].dropna().empty else ""
-    m_seg = re.search(r"([^\s市縣區鄉鎮]{2,6}(?:段|重劃區))", addr_txt)
-    seg_str = f"{m_seg.group(1)}比對" if m_seg else "同區案群比對"
-    return {
-        "dist_diff": dist_diff_str,
-        "rank": rank_str,
-        "seg": seg_str,
-        "freshness": f"更新至 {latest_ym.replace('-', '/')}",
-        "count_note": f"{len(case_df)} 筆成交紀錄可供比較",
-    }
-
-
 def calc_absorption(case_df, backup_spec):
     out = {}
     if backup_spec and backup_spec.get("棟戶規劃"):
@@ -1947,39 +1884,8 @@ def _geocode_arcgis_tw(query):
     return None
 
 
-def geocode_by_land_no(land_no, dist, geo_map, norm_case_name=""):
-    """強制用 176351 坐落基地地號鎖定座標並寫入快取。"""
-    ln = str(land_no or "").strip().translate(_FULL_TO_HALF)
-    if not ln:
-        return None, ""
-    land_key = f"LAND_GEO_V1::{dist}_{ln}".strip()
-    if land_key in geo_map:
-        lat, lon = geo_map[land_key]
-        if _in_taipei_bounds(lat, lon):
-            if norm_case_name:
-                geo_map[f"MANUAL::{norm_case_name}"] = [lat, lon]
-                save_json_cache(GEO_CACHE_FILE, geo_map)
-            return [lat, lon], "land_cache"
-
-    m_sec = re.search(r"([^\s市縣區鄉鎮]{2,10}段)", ln)
-    queries = []
-    if m_sec:
-        queries.append(f"{dist}{m_sec.group(1)}{ln}")
-        queries.append(f"{dist}{m_sec.group(1)}")
-    queries.append(f"{dist}{ln}")
-
-    for q in queries:
-        coord = _geocode_arcgis_tw(q)
-        if coord:
-            geo_map[land_key] = coord
-            if norm_case_name:
-                geo_map[f"MANUAL::{norm_case_name}"] = coord
-            save_json_cache(GEO_CACHE_FILE, geo_map)
-            return coord, "land_arcgis"
-    return None, ""
-
-
-def geocode_address(addr, dist, geo_map, fallback_case_name="", land_no=""):
+def geocode_address(addr, dist, geo_map, fallback_case_name=""):
+    """一律優先使用內政部實價登錄詳細門牌地址定位。"""
     norm_case = normalize_case_name(fallback_case_name)
     manual_key = f"MANUAL::{norm_case}".strip()
     if fallback_case_name and manual_key in geo_map:
@@ -1987,24 +1893,28 @@ def geocode_address(addr, dist, geo_map, fallback_case_name="", land_no=""):
         if _in_taipei_bounds(lat, lon):
             return [lat, lon], "manual"
 
-    if land_no:
-        coord_l, src_l = geocode_by_land_no(land_no, dist, geo_map, norm_case_name=norm_case)
-        if coord_l:
-            return coord_l, src_l
-
-    key = f"GEO_V4::{dist}_{norm_case}_{_normalize_addr_for_geo(addr)}".strip()
+    clean_a = _normalize_addr_for_geo(addr)
+    key = f"GEO_V4::{dist}_{norm_case}_{clean_a}".strip()
     if key in geo_map:
         lat, lon = geo_map[key]
         if _in_taipei_bounds(lat, lon):
             return [lat, lon], "cache"
 
-    clean_a = _normalize_addr_for_geo(addr)
     queries = []
+    # 1. 最優先：完整實登門牌（若門牌本身已含行政區就不重複拼）
+    if clean_a:
+        full_q = clean_a if (dist and str(dist).replace("臺", "台") in clean_a.replace("臺", "台")) else f"{dist}{clean_a}"
+        queries.append(full_q)
+    # 2. 次優先：萃取到「號」的精準路名門牌
     m_full = re.search(r"([^\s市縣區鄉鎮]+(?:路|街|大道|段)\d*巷?\d*弄?\d*號?)", clean_a)
     if m_full and "號" in m_full.group(1):
-        queries.append(f"{dist}{m_full.group(1)}")
+        q2 = f"{dist}{m_full.group(1)}"
+        if q2 not in queries:
+            queries.append(q2)
+    # 3. 退回：行政區 + 建案名稱
     if fallback_case_name:
         queries.append(f"{dist}{fallback_case_name}")
+    # 4. 最後退回：行政區 + 路名
     m_road = re.search(r"([^\s市縣區鄉鎮]{2,6}(?:路|街|大道|段))", clean_a)
     if m_road:
         queries.append(f"{dist}{m_road.group(1)}")
@@ -2133,13 +2043,11 @@ def lookup_176351_spec(backup_df, case_name, dist):
     town_raw = pick("鄉鎮市區", "行政區")
     street_raw = pick("坐落街道", "基地坐落", "座落基地", "門牌", "地址")
     base_loc = f"{town_raw}{street_raw}" if (town_raw and street_raw and town_raw not in street_raw) else (street_raw or town_raw)
-    land_no_raw = pick("坐落基地地號", "基地地號", "地號")
 
     out = {
         "建照/使照號碼": format_license_no(lic_raw),
         "投資興建": pick("起造人", "投資興建", "建設"),
         "基地位置": base_loc,
-        "基地地號": land_no_raw,
         "棟戶規劃": units_raw,
         "房屋結構": struct_raw,
         "樓層規劃": format_floor_plan(pick("地上層數", "樓層", exclude=("日期",)), pick("地下層數")),
@@ -2161,6 +2069,20 @@ def _normalize_license_row(rec):
     lic_no = usage_lic or build_lic
     if not lic_no:
         return None
+
+    # 只留近 5 年（110 年以後）的案子，過濾掉民國 90 幾年的舊資料
+    m_yr = re.match(r"^(\d{2,3})", lic_no)
+    if m_yr and int(m_yr.group(1)) < 110:
+        return None
+
+    # 依字號內容直接判斷是「使照」還是「建照」，避免台北 XML 欄位錯置
+    if "使" in lic_no or usage_lic:
+        lic_type = "使照"
+    elif "建" in lic_no:
+        lic_type = "建照"
+    else:
+        lic_type = "執照"
+
     above_f = rec.get("number_of_stories") or rec.get("地上層數") or rec.get("層數") or ""
     below_f = rec.get("地下層數") or rec.get("地下層數_層") or rec.get("basement_floors") or ""
     raw_area = (
@@ -2168,7 +2090,7 @@ def _normalize_license_row(rec):
     )
     return {
         "license_number": lic_no,
-        "lic_type": "使照" if usage_lic else "建照",
+        "lic_type": lic_type,
         "issue_date": rec.get("completion_date") or rec.get("date_licensing") or rec.get("發照日期") or rec.get("竣工日期") or rec.get("領照日期") or "",
         "proprietor": rec.get("proprietor") or rec.get("起造人") or rec.get("起造人名稱") or "",
         "architect": rec.get("architect") or rec.get("建築師") or rec.get("設計人") or rec.get("建築師事務所") or "",
@@ -2178,7 +2100,7 @@ def _normalize_license_row(rec):
         "site_area": format_site_area_ping(raw_area),
         "unit_count": rec.get("unit_count") or rec.get("戶數") or rec.get("住宅戶數") or "",
         "building_site": rec.get("building_site") or rec.get("建築地點") or rec.get("門牌") or rec.get("基地坐落") or "",
-        "completion_date": rec.get("completion_date") or rec.get("竣工日期") or rec.get("領照日期") or (rec.get("date_licensing") if usage_lic else "") or "",
+        "completion_date": rec.get("completion_date") or rec.get("竣工日期") or rec.get("領照日期") or (rec.get("date_licensing") if lic_type == "使照" else "") or "",
         "number_of_stories": above_f,
         "floor_plan": format_floor_plan(above_f, below_f),
         "height": rec.get("height") or rec.get("建築物高度") or "",
@@ -2912,7 +2834,7 @@ with st.sidebar:
     if st.button("🧹 清除舊地圖座標快取", use_container_width=True):
         if os.path.exists(GEO_CACHE_FILE):
             os.remove(GEO_CACHE_FILE)
-        st.success("已清除！下次載入將以地號／GEO_V4 定位重抓。")
+        st.success("已清除！下次載入將以實登門牌定位重抓。")
 
     st.divider()
     auto_enrich_on_output = st.checkbox("輸出／檢視前自動補齊缺漏規格", value=False)
@@ -3066,13 +2988,8 @@ fp_info = calc_floor_premium(case_df)
 pacing_insights = analyze_sales_pacing(case_df, unit_summary_df)
 period_rows = analyze_period_windows(case_df, anchor_df=unfiltered_case_df)
 
-df_mode_all = df_raw[df_raw["交易類型"] == deal_mode].copy()
-df_mode_all["建案名稱"] = df_mode_all["建案名稱"].apply(normalize_case_name)
-market_reading = calc_market_reading(df_mode_all, case_df, norm_selected_case, district, latest_ym) if not is_area_view else {}
-
 spec, max_tf = build_spec_from_moi(case_df, district, first_ym, latest_ym) if not is_area_view else ({}, 0)
 backup_spec = lookup_176351_spec(presale_backup_df, norm_selected_case, district) if not is_area_view else {}
-land_no_176351 = backup_spec.get("基地地號", "")
 
 lic_map_for_match = dict(lic_map)
 if not is_area_view and backup_spec.get("建照/使照號碼") and not lic_map_for_match.get(norm_selected_case):
@@ -3223,7 +3140,6 @@ spec_items = [
     ("建照/使照號碼", lic_no or "未綁定（可手動鎖定）", False),
     ("投資興建", lic_prop, True),
     ("基地位置", base_loc_val, False),
-    ("基地地號", land_no_176351 or sb_land_no or "待補齊", False),
     ("使用分區", lic_zone, False),
     ("基地面積", lic_area, True),
     ("建築設計", lic_arch, False),
@@ -3374,50 +3290,6 @@ with tab1:
             )
             st.plotly_chart(fig, use_container_width=True)
 
-    if not is_area_view and market_reading:
-        fp_val_txt = f"高低樓層價差 {fp_info['spread_pct']:+.1f}%" if fp_info else "樣本待累積"
-        fp_desc_txt = (
-            f"最高 {fp_info['high_floor']}F，最低 {fp_info['low_floor']}F"
-            if fp_info
-            else "需至少 4 筆含樓層紀錄"
-        )
-        st.markdown(
-            f"""
-            <div class="intel-panel">
-                <div class="intel-head">
-                    <div>
-                        <div class="intel-title">市場判讀</div>
-                        <div class="intel-sub">平均單價與行政區、重劃區及樓層比較</div>
-                    </div>
-                    <div class="intel-badge">單價排名 {market_reading.get('rank', '-')}</div>
-                </div>
-                <div class="intel-grid">
-                    <div class="intel-card">
-                        <div class="intel-k">行政區單價</div>
-                        <div class="intel-v">{market_reading.get('dist_diff', '-')}</div>
-                        <div class="intel-d">{district} 同型態建案均價比較</div>
-                    </div>
-                    <div class="intel-card">
-                        <div class="intel-k">重劃區／路段比對</div>
-                        <div class="intel-v">{market_reading.get('seg', '-')}</div>
-                        <div class="intel-d">依門牌段別與實登案群對照</div>
-                    </div>
-                    <div class="intel-card">
-                        <div class="intel-k">樓層價差</div>
-                        <div class="intel-v">{fp_val_txt}</div>
-                        <div class="intel-d">{fp_desc_txt}</div>
-                    </div>
-                    <div class="intel-card">
-                        <div class="intel-k">資料新鮮度</div>
-                        <div class="intel-v">{market_reading.get('freshness', '-')}</div>
-                        <div class="intel-d">{market_reading.get('count_note', '')}</div>
-                    </div>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
     if is_area_view:
         with st.container(border=True):
             st.markdown(f"#### 雙北{deal_mode}分佈地圖（含均價標籤・依 PR 分色）")
@@ -3437,9 +3309,8 @@ with tab1:
             if len(proj_stats) > 0:
                 q1, q2, q3 = proj_stats["平均單價"].quantile([0.25, 0.5, 0.75]).tolist()
                 for _, r in proj_stats.head(60).iterrows():
-                    b_s = lookup_176351_spec(presale_backup_df, r["建案名稱"], r["行政區"])
                     coord, _src = geocode_address(
-                        r["門牌"], r["行政區"], geo_map, fallback_case_name=r["建案名稱"], land_no=b_s.get("基地地號", "")
+                        r["門牌"], r["行政區"], geo_map, fallback_case_name=r["建案名稱"]
                     )
                     if coord:
                         markers_data.append((r, coord))
@@ -3468,7 +3339,7 @@ with tab1:
                 ).add_to(m)
             folium.LayerControl().add_to(m)
             st_folium(m, width=None, height=440, key=f"area_map_{deal_mode}", returned_objects=[])
-            st.caption(f"已定位 {len(markers_data)} / {min(len(proj_stats), 60)} 個標的（優先以 176351 地號鎖定）。")
+            st.caption(f"已定位 {len(markers_data)} / {min(len(proj_stats), 60)} 個標的（使用內政部實價登錄門牌地址定位）。")
 
             with st.expander("⚔️ 多案競品 PK 矩陣（一次勾選 2～6 案並排比較）", expanded=True):
                 pk_candidates = sorted(df["建案名稱"].dropna().unique().tolist())
@@ -3522,31 +3393,6 @@ with tab1:
                         f"📊 **去化率推估**：實登 {n_filtered} / 備查 {abs_info['total_units']} 戶"
                         f"（去化率 **{abs_info['absorption_rate']}%**｜推估剩餘 **{abs_info['remaining_units']} 戶**）"
                     )
-
-                lic_type_lbl = (matched_lic.get("lic_type") if matched_lic else "") or "建照/使照"
-                lic_date_lbl = (matched_lic.get("issue_date") if matched_lic else "") or lic_done
-                lic_height_lbl = (matched_lic.get("height") if matched_lic else "") or "待補齊"
-                lic_area_sqm_lbl = (matched_lic.get("floor_area") if matched_lic else "") or "待補齊"
-                lic_far_lbl = (matched_lic.get("coverage_far") if matched_lic else "") or "待補齊"
-                lic_park_lbl = (matched_lic.get("parking_count") if matched_lic else "") or "待補齊"
-                st.markdown(f'<div class="spec-section-title">➢ 執照資料（{lic_no or "待鎖定"}）</div>', unsafe_allow_html=True)
-                st.markdown(
-                    f"""
-                    <div class="lic-grid">
-                        <div class="lic-card"><div class="lic-k">發照／竣工日期</div><div class="lic-v">{lic_date_lbl}</div></div>
-                        <div class="lic-card"><div class="lic-k">構造種類（{lic_type_lbl}）</div><div class="lic-v">{lic_struct}</div></div>
-                        <div class="lic-card"><div class="lic-k">建築師事務所</div><div class="lic-v">{lic_arch}</div></div>
-                        <div class="lic-card"><div class="lic-k">層棟戶數</div><div class="lic-v">{lic_floors}｜{lic_units}</div></div>
-                        <div class="lic-card"><div class="lic-k">建物高度</div><div class="lic-v">{lic_height_lbl}</div></div>
-                        <div class="lic-card"><div class="lic-k">基地面積</div><div class="lic-v">{lic_area}</div></div>
-                        <div class="lic-card"><div class="lic-k">總樓地板面積</div><div class="lic-v">{lic_area_sqm_lbl}</div></div>
-                        <div class="lic-card"><div class="lic-k">建蔽率／容積率</div><div class="lic-v">{lic_far_lbl}</div></div>
-                        <div class="lic-card"><div class="lic-k">停車位數</div><div class="lic-v">{lic_park_lbl}</div></div>
-                        <div class="lic-card"><div class="lic-k">承造營造廠</div><div class="lic-v">{lic_build}</div></div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
 
                 st.markdown('<div class="spec-section-title">➢ 基本資料</div>', unsafe_allow_html=True)
                 st.markdown(
@@ -3738,26 +3584,23 @@ with tab1:
                     st.image(map_ref, use_container_width=True)
                 else:
                     geo_map = load_json_cache(GEO_CACHE_FILE)
+                    # 直接取內政部實價登錄最常見的詳細門牌來定位
+                    moi_addr_mode = case_df["門牌"].dropna().astype(str).mode()
+                    moi_addr = moi_addr_mode.iloc[0] if len(moi_addr_mode) > 0 else spec.get("基地位置", "")
                     coord, geo_src = geocode_address(
-                        spec.get("基地位置", ""),
+                        moi_addr,
                         district,
                         geo_map,
                         fallback_case_name=norm_selected_case,
-                        land_no=land_no_176351,
                     )
                     src_label_map = {
                         "manual": "已鎖定手動座標",
-                        "land_cache": "已鎖定 176351 地號快取",
-                        "land_arcgis": "176351 地號 ArcGIS 精準定位（已鎖定）",
-                        "cache": "GEO_V4 快取",
-                        "arcgis": "ArcGIS 精準定位",
-                        "nominatim": "OSM 定位",
+                        "cache": "GEO_V4 實登門牌快取",
+                        "arcgis": "ArcGIS 實登門牌精準定位",
+                        "nominatim": "OSM 實登門牌定位",
                         "dist_fallback": "門牌查無，退回行政區中心（建議手動鎖定）",
                     }
-                    st.caption(
-                        f"📍 定位來源：{src_label_map.get(geo_src, '未定位')}"
-                        + (f"｜地號：{land_no_176351}" if land_no_176351 else "")
-                    )
+                    st.caption(f"📍 定位來源：{src_label_map.get(geo_src, '未定位')}｜使用門牌：{moi_addr}")
                     mini_m = create_styled_map(coord or [25.0330, 121.5654], 16 if (coord and geo_src != "dist_fallback") else 13)
                     if coord:
                         folium.Circle(
