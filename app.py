@@ -947,6 +947,7 @@ def _set_cell_bg(cell, hex_color):
 
 
 def _force_row_height_xml(row, height_emu):
+    """安全寫入列高，避免呼叫不存在的 tr.trPr / get_or_add_trPr() 造成 AttributeError。"""
     h_val = int(max(height_emu, Inches(0.10)))
     row.height = h_val
     row._tr.set("h", str(h_val))
@@ -1160,7 +1161,6 @@ def export_3slide_pptx(
         k_part, v_part = line.split("：", 1) if "：" in line else (line, "")
         is_hl = any(k_part.startswith(k) for k in hl_keys)
         row_h_1 = max(int(Inches(0.22)), int(spec_tbl_h * (weights[idx_l] / w_sum)))
-        spec_tbl.rows[idx_l].height = row_h_1
         _force_row_height_xml(spec_tbl.rows[idx_l], row_h_1)
 
         row_bg = "F8FAFC" if idx_l % 2 == 0 else "FFFFFF"
@@ -1260,7 +1260,7 @@ def export_3slide_pptx(
         pr2.font.size = Pt(11.0)
         pr2.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
 
-    # === 第 2 頁：銷控矩陣表（XML hRule=exact 強制鎖高，超過 24 層截斷，無頁尾頁碼） ===
+    # === 第 2 頁：銷控矩陣表（安全寫死列高，超過 24 層截斷，無頁尾頁碼） ===
     s2 = prs.slides.add_slide(blank)
     add_header(s2, case_name, "SALES MATRIX")
 
@@ -1326,7 +1326,6 @@ def export_3slide_pptx(
         for ci in range(1, n_cols):
             tbl.columns[ci].width = unit_w
         for ri in range(n_rows):
-            tbl.rows[ri].height = row_h_2
             _force_row_height_xml(tbl.rows[ri], row_h_2)
 
         _style_cell(tbl.cell(0, 0), "樓層＼戶別", size=f_hdr, bold=True, color="0F172A", bg="F4F5F7", pad_lr=0.01, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.5)
@@ -1401,7 +1400,6 @@ def export_3slide_pptx(
         for idx_w, cw in enumerate(col_widths):
             tbl_s.columns[idx_w].width = Inches(cw)
         for ri in range(tbl_rows):
-            tbl_s.rows[ri].height = row_h
             _force_row_height_xml(tbl_s.rows[ri], row_h)
 
         headers = ["戶型分類", "佔比進度條", "平均單價\n(不含車位)", "平均總價\n(含車位)", "平均坪數\n(扣車位)", "成交筆數", "成交佔比"]
@@ -2051,7 +2049,7 @@ def fetch_presale_backup_176351():
             merged.to_pickle(PRESALE_BACKUP_CACHE)
         except Exception:
             pass
-        return merged, f"OK ({len(csv_names)} 檔)"
+        return merged, f"OK ({len(csv_names)} 檔, {len(merged)} 筆)"
     except Exception as e:
         return pd.DataFrame(), f"{type(e).__name__}: {str(e)[:50]}"
 
@@ -2071,7 +2069,7 @@ def lookup_176351_spec(backup_df, case_name, dist):
     if hits.empty:
         return {}
     if dist:
-        dist_short = dist.replace("台北市", "").replace("臺北市", "").replace("新北市", "").strip()
+        dist_short = str(dist).replace("台北市", "").replace("臺北市", "").replace("新北市", "").strip()
         dist_cols = [c for c in backup_df.columns if any(k in str(c) for k in ("鄉鎮市區", "行政區", "縣市"))]
         if dist_short and dist_cols:
             sub = hits[hits[dist_cols[0]].astype(str).str.contains(dist_short, na=False)]
@@ -2087,13 +2085,18 @@ def lookup_176351_spec(backup_df, case_name, dist):
                     return v
         return ""
 
-    return {
+    out = {
         "建照/使照號碼": format_license_no(pick("使用執照", "建造執照", "執照號碼", "建照")),
         "投資興建": pick("起造人", "投資興建", "建設"),
         "基地位置": pick("基地坐落", "座落基地", "門牌", "地址"),
         "棟戶規劃": pick("戶數", "棟戶"),
         "樓層規劃": format_floor_plan(pick("地上層數", "樓層"), pick("地下層數")),
+        "使用分區": pick("使用分區", "都市計畫", "分區"),
+        "基地面積": format_site_area_ping(pick("基地面積", "面積")),
+        "建築設計": pick("建築設計", "設計人", "建築師"),
+        "營造公司": pick("營造公司", "承造人", "營造"),
     }
+    return {k: v for k, v in out.items() if v}
 
 
 def _normalize_license_row(rec):
@@ -2433,7 +2436,7 @@ def build_styled_excel(
         t_min, t_max = sub_u["總價(萬)"].min(), sub_u["總價(萬)"].max()
         t_range = (
             f"{t_min:,.0f}–{t_max:,.0f}萬"
-            if pd.notna(t_min) and abs(t_max - tmin) >= 1
+            if pd.notna(t_min) and abs(t_max - t_min) >= 1
             else (f"{t_min:,.0f}萬" if pd.notna(t_min) else "-")
         )
         for offset, val in enumerate([u, f"{avg_a:.1f}坪" if pd.notna(avg_a) else "-", t_range]):
@@ -2760,7 +2763,7 @@ def run_full_sync(current_roc):
         backup_df, backup_msg = fetch_presale_backup_176351()
         if not backup_df.empty:
             st.session_state["presale_backup_df"] = backup_df
-            st.success(f"176351 備查更新：共 {len(backup_df)} 筆 {backup_msg}")
+            st.success(f"176351 備查更新：{backup_msg}")
         else:
             st.caption(f"※ 176351 備查暫未更新（{backup_msg}）")
 
@@ -2812,7 +2815,7 @@ with st.sidebar:
 
     st.divider()
     st.markdown("### 資料管理")
-    st.caption("📄 PPT 匯出：精美 3 頁版（第 2 頁 XML 鎖高不爆框）")
+    st.caption("📄 PPT 匯出：精美 3 頁版（第 2 頁鎖高不爆框）")
     sb_projects_map = load_supabase_projects_map()
     st.caption(
         f"🗄️ Supabase 閉環：{'已連線' if SUPABASE_REST_URL and SUPABASE_KEY else '未設定'}"
@@ -2839,7 +2842,15 @@ with st.sidebar:
     if st.button(f"🔄 一鍵同步雙北實登＋建照使照 (114–{current_roc}年)", use_container_width=True):
         run_full_sync(current_roc)
         st.rerun()
-        
+
+    _backup_preview_df = st.session_state.get("presale_backup_df", pd.DataFrame())
+    if not _backup_preview_df.empty:
+        with st.expander("🔍 176351 備查抽樣（前 5 筆）"):
+            st.caption("欄位：" + "、".join([str(c) for c in _backup_preview_df.columns]))
+            st.dataframe(_backup_preview_df.head(5), use_container_width=True, hide_index=True)
+    else:
+        st.caption("⚠️ presale_backup_df 目前為空")
+
     if st.button("☁️ 推送目前設定至 Supabase", use_container_width=True):
         ok1 = sb_upsert_rows("case_spec_overrides", [{"case_key": k, "payload": v} for k, v in spec_overrides.items()], "case_key") if spec_overrides else True
         ok2 = sb_upsert_rows("license_map", [{"case_key": k, "license_no": v} for k, v in lic_map.items()], "case_key") if lic_map else True
@@ -3073,13 +3084,36 @@ lic_prop = (
     or sb_builder
     or "待補齊"
 )
-lic_zone = (matched_lic.get("land_use_zoning", "") if matched_lic else "") or ov.get("使用分區", "") or sb_zone or "待補齊"
-lic_area = (
-    format_site_area_ping((matched_lic.get("site_area", "") if matched_lic else "") or ov.get("基地面積", "") or sb_area)
+lic_zone = (
+    (matched_lic.get("land_use_zoning", "") if matched_lic else "")
+    or ov.get("使用分區", "")
+    or backup_spec.get("使用分區", "")
+    or sb_zone
     or "待補齊"
 )
-lic_arch = (matched_lic.get("architect", "") if matched_lic else "") or ov.get("建築設計", "") or sb_arch or "待補齊"
-lic_build = (matched_lic.get("contractor", "") if matched_lic else "") or ov.get("營造公司", "") or sb_build or "待補齊"
+lic_area = (
+    format_site_area_ping(
+        (matched_lic.get("site_area", "") if matched_lic else "")
+        or ov.get("基地面積", "")
+        or backup_spec.get("基地面積", "")
+        or sb_area
+    )
+    or "待補齊"
+)
+lic_arch = (
+    (matched_lic.get("architect", "") if matched_lic else "")
+    or ov.get("建築設計", "")
+    or backup_spec.get("建築設計", "")
+    or sb_arch
+    or "待補齊"
+)
+lic_build = (
+    (matched_lic.get("contractor", "") if matched_lic else "")
+    or ov.get("營造公司", "")
+    or backup_spec.get("營造公司", "")
+    or sb_build
+    or "待補齊"
+)
 lic_struct = (matched_lic.get("structure", "") if matched_lic else "") or ov.get("房屋結構", "") or "RC"
 raw_units = backup_spec.get("棟戶規劃") or (
     f"{matched_lic.get('unit_count')}戶" if matched_lic and matched_lic.get("unit_count") else ""
