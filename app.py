@@ -267,6 +267,12 @@ def _ensure_local_media_file(url_or_path, case_key, slot):
     return None
 
 
+_FULL_TO_HALF = str.maketrans(
+    "０１２３４５６７８９ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ－",
+    "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-",
+)
+
+
 @st.cache_data(ttl=600)
 def load_supabase_projects_map() -> dict:
     if not SUPABASE_REST_URL or not SUPABASE_KEY:
@@ -493,11 +499,6 @@ ROOM_BG_COLORS = {
     "4房": "#E2F0D9",
     "5房": "#E5E7EB",
 }
-
-_FULL_TO_HALF = str.maketrans(
-    "０１２３４５６７８９ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ－",
-    "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-",
-)
 
 
 def load_json_cache(path):
@@ -1093,7 +1094,7 @@ def export_3slide_pptx(
 
         _add_rect_bar(slide, Inches(0.50), Inches(0.78), Inches(12.33), Inches(0.014), "E2E8F0")
 
-    # === 第 1 頁：外觀透視圖 + 基本資料 + 小地圖 + 個案特色（無跳色、標題放大特色字體、無頁尾頁碼） ===
+    # === 第 1 頁 ===
     s1 = prs.slides.add_slide(blank)
     add_header(s1, case_name, "PROJECT OVERVIEW")
 
@@ -1232,7 +1233,7 @@ def export_3slide_pptx(
         pr2.font.size = Pt(11.0)
         pr2.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
 
-    # === 第 2 頁：銷控矩陣表（安全鎖高，超過 24 層截斷，無頁尾頁碼） ===
+    # === 第 2 頁 ===
     s2 = prs.slides.add_slide(blank)
     add_header(s2, case_name, "SALES MATRIX")
 
@@ -1341,7 +1342,7 @@ def export_3slide_pptx(
                 _set_cell_borders(cc, top="E2E8F0", bottom=bot_c, left="E2E8F0", right="E2E8F0")
             cur_r += 1
 
-    # === 第 3 頁：戶型表格下移放大、縮短間距、洞察依指定順序、無頁尾頁碼 ===
+    # === 第 3 頁 ===
     s3 = prs.slides.add_slide(blank)
     add_header(s3, case_name, "ABSORPTION & MIX")
 
@@ -1901,20 +1902,16 @@ def geocode_address(addr, dist, geo_map, fallback_case_name=""):
             return [lat, lon], "cache"
 
     queries = []
-    # 1. 最優先：完整實登門牌（若門牌本身已含行政區就不重複拼）
     if clean_a:
         full_q = clean_a if (dist and str(dist).replace("臺", "台") in clean_a.replace("臺", "台")) else f"{dist}{clean_a}"
         queries.append(full_q)
-    # 2. 次優先：萃取到「號」的精準路名門牌
     m_full = re.search(r"([^\s市縣區鄉鎮]+(?:路|街|大道|段)\d*巷?\d*弄?\d*號?)", clean_a)
     if m_full and "號" in m_full.group(1):
         q2 = f"{dist}{m_full.group(1)}"
         if q2 not in queries:
             queries.append(q2)
-    # 3. 退回：行政區 + 建案名稱
     if fallback_case_name:
         queries.append(f"{dist}{fallback_case_name}")
-    # 4. 最後退回：行政區 + 路名
     m_road = re.search(r"([^\s市縣區鄉鎮]{2,6}(?:路|街|大道|段))", clean_a)
     if m_road:
         queries.append(f"{dist}{m_road.group(1)}")
@@ -2059,7 +2056,7 @@ def lookup_176351_spec(backup_df, case_name, dist):
     return {k: v for k, v in out.items() if v}
 
 
-def _normalize_license_row(rec):
+def _normalize_license_row(rec, force_kind=""):
     usage_lic = format_license_no(
         rec.get("usage_license_number") or rec.get("使照號碼") or rec.get("使用執照號碼") or rec.get("use_license_no") or ""
     )
@@ -2070,26 +2067,30 @@ def _normalize_license_row(rec):
     if not lic_no:
         return None
 
-    # 只留近 5 年（110 年以後）的案子，過濾掉民國 90 幾年的舊資料
     m_yr = re.match(r"^(\d{2,3})", lic_no)
     if m_yr and int(m_yr.group(1)) < 110:
         return None
 
-    # 依字號內容直接判斷是「使照」還是「建照」，避免台北 XML 欄位錯置
-    if "使" in lic_no or usage_lic:
+    if force_kind in ("建照", "使照"):
+        lic_type = force_kind
+    elif "使" in lic_no or usage_lic:
         lic_type = "使照"
     elif "建" in lic_no:
         lic_type = "建照"
     else:
         lic_type = "執照"
 
-    above_f = rec.get("number_of_stories") or rec.get("地上層數") or rec.get("層數") or ""
+    above_f = rec.get("number_of_stories") or rec.get("地上層數") or rec.get("層數") or rec.get("樓層概要") or ""
     below_f = rec.get("地下層數") or rec.get("地下層數_層") or rec.get("basement_floors") or ""
     raw_area = (
         rec.get("site_area") or rec.get("基地面積") or rec.get("基地面積平方公尺") or rec.get("area") or ""
     )
+    orig_build_lic = format_license_no(
+        rec.get("原建造執照號碼") or rec.get("建造執照號碼") or rec.get("建照號碼") or ""
+    )
     return {
         "license_number": lic_no,
+        "orig_build_license": orig_build_lic,
         "lic_type": lic_type,
         "issue_date": rec.get("completion_date") or rec.get("date_licensing") or rec.get("發照日期") or rec.get("竣工日期") or rec.get("領照日期") or "",
         "proprietor": rec.get("proprietor") or rec.get("起造人") or rec.get("起造人名稱") or "",
@@ -2206,14 +2207,31 @@ def fetch_tpe_licenses(existing_df=None):
     return df_tpe
 
 
-def match_license(case_name, district, addr, target_floor, lic_df, lic_map, manual_meta=None):
+def split_build_use_dfs(lic_df):
+    if lic_df is None or lic_df.empty or "lic_type" not in lic_df.columns:
+        return pd.DataFrame(), pd.DataFrame()
+    build_df = lic_df[lic_df["lic_type"] == "建照"].copy()
+    use_df = lic_df[lic_df["lic_type"] == "使照"].copy()
+    return build_df, use_df
+
+
+def match_license(case_name, district, addr, target_floor, lic_df, lic_map, manual_meta=None, deal_mode="預售"):
     norm_case = normalize_case_name(case_name)
     saved_no = lic_map.get(norm_case) or lic_map.get(case_name)
 
-    if lic_df is not None and not lic_df.empty and saved_no:
-        exact = lic_df[lic_df["license_number"].astype(str) == str(saved_no)]
-        if len(exact) > 0:
-            return exact.iloc[0].to_dict(), exact, "locked"
+    build_df, use_df = split_build_use_dfs(lic_df)
+    preferred_df = build_df if deal_mode == "預售" else use_df
+    search_pool = [d for d in (preferred_df, lic_df) if d is not None and not d.empty]
+
+    if saved_no:
+        for pool in search_pool:
+            exact = pool[pool["license_number"].astype(str) == str(saved_no)]
+            if len(exact) > 0:
+                return exact.iloc[0].to_dict(), exact, "locked"
+            if "orig_build_license" in pool.columns:
+                orig_hit = pool[pool["orig_build_license"].astype(str) == str(saved_no)]
+                if len(orig_hit) > 0:
+                    return orig_hit.iloc[0].to_dict(), orig_hit, "orig_locked"
 
     if manual_meta and norm_case in manual_meta:
         m_rec = dict(manual_meta[norm_case])
@@ -2231,7 +2249,8 @@ def match_license(case_name, district, addr, target_floor, lic_df, lic_map, manu
         return None, pd.DataFrame(), "no_keyword"
     kw = m_road.group(1)
 
-    cand = lic_df[lic_df["building_site"].astype(str).str.contains(re.escape(kw), na=False)]
+    base_pool = preferred_df if not preferred_df.empty else lic_df
+    cand = base_pool[base_pool["building_site"].astype(str).str.contains(re.escape(kw), na=False)]
     if dist_short:
         cand_dist = cand[cand["building_site"].astype(str).str.contains(re.escape(dist_short), na=False)]
         if not cand_dist.empty:
@@ -2239,13 +2258,8 @@ def match_license(case_name, district, addr, target_floor, lic_df, lic_map, manu
     if cand.empty:
         return None, pd.DataFrame(), "not_found"
 
-    if "lic_type" in cand.columns and (cand["lic_type"] == "使照").any():
-        cand_use = cand[cand["lic_type"] == "使照"]
-    else:
-        cand_use = cand
-
-    if target_floor > 0 and "number_of_stories" in cand_use.columns:
-        cand_f = cand_use[cand_use["number_of_stories"].apply(parse_floor_num) == target_floor]
+    if target_floor > 0 and "number_of_stories" in cand.columns:
+        cand_f = cand[cand["number_of_stories"].apply(parse_floor_num) == target_floor]
         if len(cand_f) == 1:
             matched = cand_f.iloc[0].to_dict()
             lic_map[norm_case] = str(matched.get("license_number", ""))
@@ -2254,13 +2268,13 @@ def match_license(case_name, district, addr, target_floor, lic_df, lic_map, manu
         if len(cand_f) > 1:
             return cand_f.iloc[0].to_dict(), cand_f, "multi"
 
-    if len(cand_use) == 1:
-        matched = cand_use.iloc[0].to_dict()
+    if len(cand) == 1:
+        matched = cand.iloc[0].to_dict()
         lic_map[norm_case] = str(matched.get("license_number", ""))
         save_json_with_supabase(LIC_MAP_FILE, lic_map, "license_map", "case_key", "license_no")
-        return matched, cand_use, "auto_road"
+        return matched, cand, "auto_road"
 
-    return cand_use.iloc[0].to_dict(), cand_use.head(15), "multi"
+    return cand.iloc[0].to_dict(), cand.head(15), "multi"
 
 
 @st.cache_data(ttl=600)
@@ -2743,14 +2757,20 @@ def run_full_sync(current_roc):
         ntpc_df = fetch_ntpc_licenses(existing_df=st.session_state.get("ntpc_lic_df"))
         if not ntpc_df.empty:
             st.session_state["ntpc_lic_df"] = ntpc_df
-            st.success(f"新北使照存根＋分區快取累積：共 {len(ntpc_df)} 筆")
+            nb_build, nb_use = split_build_use_dfs(ntpc_df)
+            st.session_state["ntpc_build_lic_df"] = nb_build
+            st.session_state["ntpc_use_lic_df"] = nb_use
+            st.success(f"新北執照存根＋分區快取累積：共 {len(ntpc_df)} 筆（建照 {len(nb_build)} / 使照 {len(nb_use)}）")
         else:
             st.warning("新北使照 API 暫無回傳資料，保留既有快取。")
 
         tpe_df = fetch_tpe_licenses(existing_df=st.session_state.get("tpe_lic_df"))
         if not tpe_df.empty:
             st.session_state["tpe_lic_df"] = tpe_df
-            st.success(f"台北建照/使照快取累積：共 {len(tpe_df)} 筆")
+            tb_build, tb_use = split_build_use_dfs(tpe_df)
+            st.session_state["tpe_build_lic_df"] = tb_build
+            st.session_state["tpe_use_lic_df"] = tb_use
+            st.success(f"台北建照/使照快取累積：共 {len(tpe_df)} 筆（建照 {len(tb_build)} / 使照 {len(tb_use)}）")
         else:
             st.caption("※ 台北建照/使照 XML 目前無回傳（沿用既有快取／Supabase）。")
 
@@ -2767,11 +2787,31 @@ for key, path in [
         except Exception:
             pass
 
+for base_key, b_key, u_key in [
+    ("ntpc_lic_df", "ntpc_build_lic_df", "ntpc_use_lic_df"),
+    ("tpe_lic_df", "tpe_build_lic_df", "tpe_use_lic_df"),
+]:
+    base_df = st.session_state.get(base_key, pd.DataFrame())
+    if isinstance(base_df, pd.DataFrame) and not base_df.empty:
+        b_df, u_df = split_build_use_dfs(base_df)
+        st.session_state.setdefault(b_key, b_df)
+        st.session_state.setdefault(u_key, u_df)
+
 lic_map = load_json_with_supabase(LIC_MAP_FILE, "license_map", "case_key", "license_no", is_json=False)
 manual_lic_meta = load_json_with_supabase(MANUAL_LIC_META_FILE, "manual_license_meta", "case_key", "payload", is_json=True)
 spec_overrides = load_json_with_supabase(SPEC_OVERRIDE_FILE, "case_spec_overrides", "case_key", "payload", is_json=True)
 media_meta = load_json_with_supabase(MEDIA_META_FILE, "case_media_meta", "case_key", "payload", is_json=True)
 current_roc = datetime.now().year - 1911
+
+
+def _render_source_preview_5(label, df_src, exp_key):
+    if isinstance(df_src, pd.DataFrame) and not df_src.empty:
+        with st.expander(f"🔍 查看前 5 筆（{label}｜{len(df_src)} 筆）", key=exp_key):
+            st.caption("欄位：" + "、".join([str(c) for c in df_src.columns[:12]]))
+            st.dataframe(df_src.head(5), use_container_width=True, hide_index=True)
+    else:
+        st.caption(f"🔍 {label}：目前無資料")
+
 
 # --- 側邊欄 ---
 with st.sidebar:
@@ -2794,6 +2834,9 @@ with st.sidebar:
         f"🗄️ Supabase 閉環：{'已連線' if SUPABASE_REST_URL and SUPABASE_KEY else '未設定'}"
         + (f"（projects：{len(sb_projects_map)} 案）" if sb_projects_map else "（projects 未連線）")
     )
+    if sb_projects_map:
+        sb_preview_df = pd.DataFrame(list(sb_projects_map.values()))
+        _render_source_preview_5("Supabase projects", sb_preview_df, "exp_sb_projects")
 
     for label, path, sk in [
         ("⚡ 實登快取", CACHE_FILE, "live_df"),
@@ -2806,10 +2849,16 @@ with st.sidebar:
             df_c = st.session_state.get(sk, pd.DataFrame())
             cnt_txt = f"（{len(df_c)} 筆）" if (isinstance(df_c, pd.DataFrame) and not df_c.empty) else ""
             st.caption(f"{label}：{ts}{cnt_txt}")
-            if isinstance(df_c, pd.DataFrame) and not df_c.empty:
-                with st.expander(f"🔍 查看前 5 筆（{label}）"):
-                    st.caption("欄位：" + "、".join([str(c) for c in df_c.columns[:12]]))
-                    st.dataframe(df_c.head(5), use_container_width=True, hide_index=True)
+        else:
+            df_c = st.session_state.get(sk, pd.DataFrame())
+            st.caption(f"{label}：尚未建立快取")
+        _render_source_preview_5(label, df_c, f"exp_{sk}")
+
+    with st.expander("📦 雙北建照／使照分流抽樣（各前 5 筆）", key="exp_lic_split"):
+        _render_source_preview_5("新北建照", st.session_state.get("ntpc_build_lic_df"), "exp_nb_b")
+        _render_source_preview_5("新北使照", st.session_state.get("ntpc_use_lic_df"), "exp_nb_u")
+        _render_source_preview_5("台北建照", st.session_state.get("tpe_build_lic_df"), "exp_tb_b")
+        _render_source_preview_5("台北使照", st.session_state.get("tpe_use_lic_df"), "exp_tb_u")
 
     last_diag = st.session_state.get("last_sync_diag")
     if last_diag:
@@ -2999,7 +3048,8 @@ is_tpe = "台北" in district or "臺北" in district
 matched_lic, cand_df, match_status = (
     match_license(
         norm_selected_case, district, spec.get("基地位置", ""), max_tf,
-        tpe_lic_df if is_tpe else ntpc_lic_df, lic_map_for_match, manual_meta=manual_lic_meta,
+        tpe_lic_df if is_tpe else ntpc_lic_df, lic_map_for_match,
+        manual_meta=manual_lic_meta, deal_mode=deal_mode,
     )
     if not is_area_view
     else (None, pd.DataFrame(), "area")
@@ -3048,6 +3098,7 @@ lic_no = format_license_no(
     or ov.get("建照/使照號碼", "")
     or sb_lic_no
 )
+# 投資興建只取起造人／投資興建／建設，不寫入負責人
 lic_prop = (
     (matched_lic.get("proprietor", "") if matched_lic else "")
     or backup_spec.get("投資興建", "")
@@ -3584,7 +3635,6 @@ with tab1:
                     st.image(map_ref, use_container_width=True)
                 else:
                     geo_map = load_json_cache(GEO_CACHE_FILE)
-                    # 直接取內政部實價登錄最常見的詳細門牌來定位
                     moi_addr_mode = case_df["門牌"].dropna().astype(str).mode()
                     moi_addr = moi_addr_mode.iloc[0] if len(moi_addr_mode) > 0 else spec.get("基地位置", "")
                     coord, geo_src = geocode_address(
