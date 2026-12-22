@@ -88,7 +88,7 @@ TPE_LIC_URLS = [
     ),
 ]
 
-# 已驗證可直連的官方來源入口（移除失效/跳轉異常連結）
+# 已驗證可直連的官方來源入口
 EXTERNAL_SOURCES = [
     ("臺北地政雲 ↗", "https://cloud.land.taipei/"),
     ("台北地政找房+ ↗", "https://dora.land.taipei/"),
@@ -580,7 +580,6 @@ def normalize_case_name(name):
 
 
 def lookup_supabase_project(sb_map, norm_case_name, district="", addr=""):
-    """3 層比對 Supabase projects：1) 精準 case_key  2) 別名/去標點包含  3) 行政區＋路段。"""
     if not sb_map or not norm_case_name:
         return {}, "none"
     clean_k = re.sub(r"\s+", "", str(norm_case_name).translate(_FULL_TO_HALF))
@@ -804,6 +803,98 @@ def save_uploaded_media(case_key, slot, uploaded_file, media_meta_dict):
     return saved_val
 
 
+def parse_moi_excel_or_csv_supplement(uploaded_file, default_deal_mode="預售"):
+    """解析內政部實價登錄查詢網匯出的 PriceList Excel / CSV，用於缺期交叉比對與補齊。"""
+    fname = uploaded_file.name.lower()
+    if fname.endswith(".csv"):
+        raw = pd.read_csv(uploaded_file, encoding="utf-8-sig")
+        header_title = ""
+    else:
+        xl = pd.ExcelFile(uploaded_file)
+        sheet = xl.sheet_names[0]
+        head_df = pd.read_excel(uploaded_file, sheet_name=sheet, nrows=1, header=None)
+        header_title = " ".join(str(x) for x in head_df.iloc[0].tolist() if pd.notna(x))
+        raw = pd.read_excel(uploaded_file, sheet_name=sheet, header=1)
+
+    if raw.empty:
+        return pd.DataFrame(), 0, "檔案無資料"
+
+    raw.columns = [re.sub(r"\s+", "", str(c).strip()) for c in raw.columns]
+    city_dist = "新北市泰山區"
+    m_cd = re.search(r"((?:臺北市|台北市|新北市)[^\s:,，]+?區)", header_title)
+    if m_cd:
+        city_dist = m_cd.group(1).replace("臺", "台")
+
+    deal_type = "成屋" if ("成屋" in header_title or default_deal_mode == "成屋") else "預售"
+    cancelled_cnt = 0
+    rows = []
+
+    for _, r in raw.iterrows():
+        cancel_txt = str(r.get("解約情形") or "").strip()
+        if cancel_txt and cancel_txt.lower() != "nan" and "解約" in cancel_txt:
+            cancelled_cnt += 1
+            continue
+
+        raw_date = str(r.get("交易日期") or "").strip()
+        m_d = re.match(r"^(\d{2,3})/(\d{1,2})/(\d{1,2})", raw_date.translate(_FULL_TO_HALF))
+        if m_d:
+            roc_y = int(m_d.group(1))
+            mm = int(m_d.group(2))
+            dd = int(m_d.group(3))
+            ym_str = f"{roc_y + 1911:04d}-{mm:02d}"
+            ymd_str = f"{roc_y + 1911:04d}-{mm:02d}-{dd:02d}"
+        else:
+            ym_str = format_ym(raw_date)
+            ymd_str = format_ymd(raw_date)
+
+        total_price = pd.to_numeric(r.get("總價(萬元)"), errors="coerce") or 0.0
+        total_area = pd.to_numeric(r.get("總面積(坪)"), errors="coerce") or 0.0
+        park_price = pd.to_numeric(r.get("車位總價(萬元)"), errors="coerce") or 0.0
+        unit_price = pd.to_numeric(r.get("單價(萬元/坪)"), errors="coerce") or 0.0
+        if total_price <= 0 or total_area <= 0:
+            continue
+
+        raw_dong = str(r.get("棟及號") or "").strip()
+        addr = str(r.get("建物坐落") or city_dist).strip()
+        if not addr.startswith(("台", "臺", "新")):
+            addr = f"{city_dist}{addr}"
+        case_name = normalize_case_name(r.get("建案名稱") or "未命名")
+        floor_raw = str(r.get("樓別/樓高") or "").strip().translate(_FULL_TO_HALF)
+        floor_part = floor_raw.split("/")[0].strip() if "/" in floor_raw else floor_raw
+        total_floor_part = floor_raw.split("/")[1].strip() if "/" in floor_raw else ""
+        layout_raw = str(r.get("建物格局") or "").strip()
+        m_rm = re.search(r"(\d+)\s*房", layout_raw)
+        layout_str = f"{m_rm.group(1)}房0廳" if m_rm else ("套房" if "套房" in layout_raw else layout_raw)
+        note_raw = str(r.get("備註") or "").strip()
+        is_excluded = "是" if ("解約" in note_raw or "一層" in floor_part) else "否"
+
+        rows.append({
+            "交易類型": deal_type,
+            "建案名稱": case_name,
+            "原始建案名稱": str(r.get("建案名稱") or case_name).strip(),
+            "行政區": city_dist,
+            "交易年月": ym_str,
+            "交易日": ymd_str,
+            "門牌": addr,
+            "原始棟及號": raw_dong,
+            "戶號": clean_unit_no(raw_dong),
+            "樓層": floor_part,
+            "總樓層": total_floor_part,
+            "主要用途": str(r.get("主要用途") or ""),
+            "總價(萬)": round(float(total_price), 1),
+            "建坪": round(float(total_area), 2),
+            "車位價(萬)": round(float(park_price), 1),
+            "車位坪": 0.0,
+            "扣車位單價": round(float(unit_price), 2),
+            "公設比(%)": None,
+            "格局": layout_str,
+            "備註": note_raw[:25],
+            "是否排除": is_excluded,
+        })
+
+    return pd.DataFrame(rows), cancelled_cnt, f"解析 {len(rows)} 筆（排除解約 {cancelled_cnt} 筆）"
+
+
 def get_unfiltered_case_df(
     df_raw,
     deal_mode,
@@ -841,7 +932,6 @@ def _get_tx_date_series(df):
 
 
 def analyze_period_windows(case_df, anchor_df=None):
-    """開案前 12 個月滾動節奏：第一個月、第三個月、前半年、一年（已移除小結）。"""
     if case_df.empty or "交易年月" not in case_df.columns:
         return []
     src_anchor = anchor_df if (anchor_df is not None and not anchor_df.empty) else case_df
@@ -1891,7 +1981,6 @@ def _normalize_addr_for_geo(addr):
     s = re.sub(r"\d+\s*[樓Ff層].*$", "", s)
     s = re.sub(r"之\d+", "", s)
     s = re.sub(r"\(.*?\)|（.*?）", "", s).strip()
-    # 交叉路口取第一條路名供地理編碼備援
     if "與" in s and ("路" in s or "街" in s or "大道" in s):
         s = s.split("與")[0].strip()
     return s
@@ -1926,7 +2015,6 @@ def _geocode_arcgis_tw(query):
 
 
 def geocode_address(addr, dist, geo_map, fallback_case_name=""):
-    """定位優先：MANUAL:: → GEO_V4:: → ArcGIS TW → Nominatim → 行政區中心點。"""
     norm_case = normalize_case_name(fallback_case_name)
     manual_key = f"MANUAL::{norm_case}".strip()
     if fallback_case_name and manual_key in geo_map:
@@ -2004,8 +2092,8 @@ def get_price_color(price, q1, q2, q3):
 def fetch_presale_backup_176351():
     try:
         resp = requests.get(MOI_176351_ZIP_URL, headers={"User-Agent": "Mozilla/5.0"}, timeout=60)
-        if resp.status_code != 200 or len(resp.content) < 500:
-            return pd.DataFrame(), f"HTTP {resp.status_code}"
+        if resp.status_code != 200 or len(resp.content) < 500 or resp.content[:2] != b"PK":
+            return pd.DataFrame(), f"HTTP {resp.status_code}/非ZIP"
         z = zipfile.ZipFile(io.BytesIO(resp.content))
         csv_names = [n for n in z.namelist() if n.lower().endswith(".csv")]
         frames = []
@@ -2513,15 +2601,40 @@ def build_styled_excel(
 
 
 def parse_moi_zip(content_bytes):
-    z = zipfile.ZipFile(io.BytesIO(content_bytes))
+    if not content_bytes or content_bytes[:2] != b"PK":
+        return pd.DataFrame(), 0, "非ZIP/HTML"
+    try:
+        z = zipfile.ZipFile(io.BytesIO(content_bytes))
+    except zipfile.BadZipFile:
+        return pd.DataFrame(), 0, "BadZip"
+
     cleaned_rows = []
     skipped_rows = 0
+    names_lower = {n.lower(): n for n in z.namelist()}
+
     for prefix, city_name in [("a", "台北市"), ("f", "新北市")]:
         for target_file, deal_type in [(f"{prefix}_lvr_land_b.csv", "預售"), (f"{prefix}_lvr_land_a.csv", "成屋")]:
-            if target_file not in z.namelist():
+            matched_name = names_lower.get(target_file) or next(
+                (orig for low, orig in names_lower.items() if low.endswith(target_file)), None
+            )
+            if not matched_name:
                 continue
-            with z.open(target_file) as f:
-                raw_df = pd.read_csv(f, skiprows=[1], engine="python", on_bad_lines="skip", encoding="utf-8-sig")
+            with z.open(matched_name) as f:
+                raw_bytes = f.read()
+
+            raw_df = None
+            for enc in ("utf-8-sig", "cp950", "big5"):
+                try:
+                    raw_df = pd.read_csv(
+                        io.BytesIO(raw_bytes), skiprows=[1], engine="python", on_bad_lines="skip", encoding=enc
+                    )
+                    if not raw_df.empty:
+                        break
+                except Exception:
+                    raw_df = None
+            if raw_df is None or raw_df.empty:
+                continue
+
             for _, row in raw_df.iterrows():
                 try:
                     raw_tx_date = row.get("交易年月日", "")
@@ -2594,7 +2707,7 @@ def parse_moi_zip(content_bytes):
                     })
                 except Exception:
                     skipped_rows += 1
-    return pd.DataFrame(cleaned_rows), skipped_rows
+    return pd.DataFrame(cleaned_rows), skipped_rows, "OK"
 
 
 def match_resale_to_presale_case(combined_df):
@@ -2621,12 +2734,16 @@ def fetch_moi_opendata(existing_df=None):
         sess.headers.update({"User-Agent": "Mozilla/5.0"})
         for label, u in MOI_URLS:
             success, last_err = False, ""
-            for _attempt in range(3):
+            for _attempt in range(2):
                 try:
                     resp = sess.get(u, timeout=45)
                     if resp.status_code == 200 and len(resp.content) > 1000:
-                        part, skipped = parse_moi_zip(resp.content)
+                        part, skipped, status = parse_moi_zip(resp.content)
                         total_skipped += skipped
+                        if status != "OK":
+                            ctype = resp.headers.get("Content-Type", "").split(";")[0]
+                            last_err = f"HTTP 200/{status}({ctype or 'unknown'})"
+                            break
                         if not part.empty:
                             dfs.append(part)
                             n_pre = int((part["交易類型"] == "預售").sum())
@@ -2639,10 +2756,11 @@ def fetch_moi_opendata(existing_df=None):
                         last_err = f"HTTP {resp.status_code}"
                 except Exception as e:
                     last_err = f"{type(e).__name__}: {str(e)[:40]}"
-                time.sleep(1.2)
+                time.sleep(1.0)
             if not success:
                 fail_list.append(f"{label}({last_err})")
-            time.sleep(0.5)
+            time.sleep(0.4)
+
     st.session_state["last_sync_diag"] = {
         "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "ok": ok_list,
@@ -2767,6 +2885,27 @@ with st.sidebar:
     if st.button(f"🔄 一鍵同步雙北實登＋建照使照 (114–{current_roc}年)", use_container_width=True):
         run_full_sync(current_roc)
         st.rerun()
+
+    with st.expander("📥 缺期交叉比對／匯入內政部 Excel"):
+        up_moi_xl = st.file_uploader("上傳內政部匯出 .xlsx / .csv", type=["xlsx", "xls", "csv"], key="up_moi_xl")
+        if up_moi_xl is not None and st.button("合併並比對缺漏", use_container_width=True):
+            sup_df, cancel_n, msg = parse_moi_excel_or_csv_supplement(up_moi_xl)
+            if not sup_df.empty:
+                cur_live = st.session_state.get("live_df", pd.DataFrame())
+                before_n = len(cur_live)
+                merged_live = pd.concat([cur_live, sup_df], ignore_index=True).drop_duplicates(
+                    subset=["交易類型", "建案名稱", "門牌", "原始棟及號", "戶號", "樓層", "交易年月", "總價(萬)", "建坪"]
+                )
+                added_n = len(merged_live) - before_n
+                st.session_state["live_df"] = merged_live
+                try:
+                    merged_live.to_pickle(CACHE_FILE)
+                except Exception:
+                    pass
+                st.success(f"{msg}｜新增補齊 {added_n} 筆")
+                st.rerun()
+            else:
+                st.warning(msg)
 
     if st.button("☁️ 推送目前設定至 Supabase", use_container_width=True):
         ok1 = sb_upsert_rows("case_spec_overrides", [{"case_key": k, "payload": v} for k, v in spec_overrides.items()], "case_key") if spec_overrides else True
