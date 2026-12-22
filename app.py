@@ -61,6 +61,7 @@ SPEC_OVERRIDE_FILE = "case_spec_overrides.json"
 ALIAS_MAP_FILE = "case_alias_map.json"
 SNAPSHOT_FILE = "sync_snapshot.json"
 MEDIA_META_FILE = "case_media_meta.json"
+DEDUP_AUDIT_CSV = "sync_dedup_audit.csv"
 MEDIA_DIR = "case_media"
 os.makedirs(MEDIA_DIR, exist_ok=True)
 
@@ -1179,7 +1180,6 @@ def export_3slide_pptx(
         _set_cell_borders(c_k, top=top_b, bottom=bot_b)
         _set_cell_borders(c_v, top=top_b, bottom=bot_b)
 
-    # 個案特色：純白底、不跳色、標題放大特色字體
     feat_top = Inches(5.96)
     feat_h = Inches(1.28)
     feat_box = s1.shapes.add_textbox(text_x, feat_top, text_w, feat_h)
@@ -1260,7 +1260,7 @@ def export_3slide_pptx(
         pr2.font.size = Pt(11.0)
         pr2.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
 
-    # === 第 2 頁：銷控矩陣表（安全寫死列高，超過 24 層截斷，無頁尾頁碼） ===
+    # === 第 2 頁：銷控矩陣表（安全鎖高，超過 24 層截斷，無頁尾頁碼） ===
     s2 = prs.slides.add_slide(blank)
     add_header(s2, case_name, "SALES MATRIX")
 
@@ -1947,13 +1947,50 @@ def _geocode_arcgis_tw(query):
     return None
 
 
-def geocode_address(addr, dist, geo_map, fallback_case_name=""):
+def geocode_by_land_no(land_no, dist, geo_map, norm_case_name=""):
+    """強制用 176351 坐落基地地號鎖定座標並寫入快取。"""
+    ln = str(land_no or "").strip().translate(_FULL_TO_HALF)
+    if not ln:
+        return None, ""
+    land_key = f"LAND_GEO_V1::{dist}_{ln}".strip()
+    if land_key in geo_map:
+        lat, lon = geo_map[land_key]
+        if _in_taipei_bounds(lat, lon):
+            if norm_case_name:
+                geo_map[f"MANUAL::{norm_case_name}"] = [lat, lon]
+                save_json_cache(GEO_CACHE_FILE, geo_map)
+            return [lat, lon], "land_cache"
+
+    m_sec = re.search(r"([^\s市縣區鄉鎮]{2,10}段)", ln)
+    queries = []
+    if m_sec:
+        queries.append(f"{dist}{m_sec.group(1)}{ln}")
+        queries.append(f"{dist}{m_sec.group(1)}")
+    queries.append(f"{dist}{ln}")
+
+    for q in queries:
+        coord = _geocode_arcgis_tw(q)
+        if coord:
+            geo_map[land_key] = coord
+            if norm_case_name:
+                geo_map[f"MANUAL::{norm_case_name}"] = coord
+            save_json_cache(GEO_CACHE_FILE, geo_map)
+            return coord, "land_arcgis"
+    return None, ""
+
+
+def geocode_address(addr, dist, geo_map, fallback_case_name="", land_no=""):
     norm_case = normalize_case_name(fallback_case_name)
     manual_key = f"MANUAL::{norm_case}".strip()
     if fallback_case_name and manual_key in geo_map:
         lat, lon = geo_map[manual_key]
         if _in_taipei_bounds(lat, lon):
             return [lat, lon], "manual"
+
+    if land_no:
+        coord_l, src_l = geocode_by_land_no(land_no, dist, geo_map, norm_case_name=norm_case)
+        if coord_l:
+            return coord_l, src_l
 
     key = f"GEO_V4::{dist}_{norm_case}_{_normalize_addr_for_geo(addr)}".strip()
     if key in geo_map:
@@ -2077,20 +2114,35 @@ def lookup_176351_spec(backup_df, case_name, dist):
                 hits = sub
     row = hits.iloc[0]
 
-    def pick(*kws):
+    def pick(*kws, exclude=()):
         for c in backup_df.columns:
-            if any(k in str(c) for k in kws):
+            cs = str(c)
+            if any(ex in cs for ex in exclude):
+                continue
+            if any(k in cs for k in kws):
                 v = str(row.get(c, "")).strip()
                 if v and v.lower() != "nan":
                     return v
         return ""
 
+    lic_raw = pick("建造執照", "使用執照", "執照號碼", exclude=("日期", "核發", "核准", "領照"))
+    units_raw = pick("層棟戶數", "棟戶數", "戶數", "棟戶")
+    if units_raw and (re.fullmatch(r"\d+", units_raw) or ("戶" not in units_raw and re.search(r"\d+", units_raw))):
+        units_raw = f"{units_raw}戶"
+    struct_raw = pick("主要建材", "構造種類", "房屋結構")
+    town_raw = pick("鄉鎮市區", "行政區")
+    street_raw = pick("坐落街道", "基地坐落", "座落基地", "門牌", "地址")
+    base_loc = f"{town_raw}{street_raw}" if (town_raw and street_raw and town_raw not in street_raw) else (street_raw or town_raw)
+    land_no_raw = pick("坐落基地地號", "基地地號", "地號")
+
     out = {
-        "建照/使照號碼": format_license_no(pick("使用執照", "建造執照", "執照號碼", "建照")),
+        "建照/使照號碼": format_license_no(lic_raw),
         "投資興建": pick("起造人", "投資興建", "建設"),
-        "基地位置": pick("基地坐落", "座落基地", "門牌", "地址"),
-        "棟戶規劃": pick("戶數", "棟戶"),
-        "樓層規劃": format_floor_plan(pick("地上層數", "樓層"), pick("地下層數")),
+        "基地位置": base_loc,
+        "基地地號": land_no_raw,
+        "棟戶規劃": units_raw,
+        "房屋結構": struct_raw,
+        "樓層規劃": format_floor_plan(pick("地上層數", "樓層", exclude=("日期",)), pick("地下層數")),
         "使用分區": pick("使用分區", "都市計畫", "分區"),
         "基地面積": format_site_area_ping(pick("基地面積", "面積")),
         "建築設計": pick("建築設計", "設計人", "建築師"),
@@ -2718,7 +2770,6 @@ def fetch_moi_opendata(existing_df=None):
     combined, resale_matched = match_resale_to_presale_case(combined)
     before_cnt = len(combined)
 
-    # 僅用交易身分去重，避免改名或重算吃掉合法筆數
     dedup_key = combined.apply(
         lambda r: (
             r.get("交易類型", ""),
@@ -2732,14 +2783,14 @@ def fetch_moi_opendata(existing_df=None):
     dup_mask = dedup_key.duplicated(keep="last")
     if dup_mask.any():
         try:
-            combined[dup_mask].to_csv("sync_dedup_audit.csv", index=False, encoding="utf-8-sig")
+            combined[dup_mask].to_csv(DEDUP_AUDIT_CSV, index=False, encoding="utf-8-sig")
         except Exception:
             pass
     combined = combined[~dup_mask].copy()
     after_cnt = len(combined)
 
     st.caption(
-        f"對帳摘要：略過 {total_skipped} 列｜成屋歸戶 {resale_matched} 筆｜去重 {before_cnt} → {after_cnt} 筆（明細存 sync_dedup_audit.csv）"
+        f"對帳摘要：略過 {total_skipped} 列｜成屋歸戶 {resale_matched} 筆｜去重 {before_cnt} → {after_cnt} 筆（明細存 {DEDUP_AUDIT_CSV}）"
     )
     diff_msg = save_and_diff_snapshot(combined)
     if diff_msg:
@@ -2822,16 +2873,21 @@ with st.sidebar:
         + (f"（projects：{len(sb_projects_map)} 案）" if sb_projects_map else "（projects 未連線）")
     )
 
-    for label, path in [
-        ("⚡ 實登快取", CACHE_FILE),
-        ("📋 176351 備查快取", PRESALE_BACKUP_CACHE),
-        ("🏛️ 新北建照快取", NTPC_LIC_CACHE),
-        ("🏛️ 台北使照快取", TPE_LIC_CACHE),
+    for label, path, sk in [
+        ("⚡ 實登快取", CACHE_FILE, "live_df"),
+        ("📋 176351 備查快取", PRESALE_BACKUP_CACHE, "presale_backup_df"),
+        ("🏛️ 新北建照快取", NTPC_LIC_CACHE, "ntpc_lic_df"),
+        ("🏛️ 台北使照快取", TPE_LIC_CACHE, "tpe_lic_df"),
     ]:
         if os.path.exists(path):
-            st.caption(
-                f"{label}：{datetime.fromtimestamp(os.path.getmtime(path)).strftime('%Y-%m-%d %H:%M')}"
-            )
+            ts = datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d %H:%M")
+            df_c = st.session_state.get(sk, pd.DataFrame())
+            cnt_txt = f"（{len(df_c)} 筆）" if (isinstance(df_c, pd.DataFrame) and not df_c.empty) else ""
+            st.caption(f"{label}：{ts}{cnt_txt}")
+            if isinstance(df_c, pd.DataFrame) and not df_c.empty:
+                with st.expander(f"🔍 查看前 5 筆（{label}）"):
+                    st.caption("欄位：" + "、".join([str(c) for c in df_c.columns[:12]]))
+                    st.dataframe(df_c.head(5), use_container_width=True, hide_index=True)
 
     last_diag = st.session_state.get("last_sync_diag")
     if last_diag:
@@ -2842,14 +2898,6 @@ with st.sidebar:
     if st.button(f"🔄 一鍵同步雙北實登＋建照使照 (114–{current_roc}年)", use_container_width=True):
         run_full_sync(current_roc)
         st.rerun()
-
-    _backup_preview_df = st.session_state.get("presale_backup_df", pd.DataFrame())
-    if not _backup_preview_df.empty:
-        with st.expander("🔍 176351 備查抽樣（前 5 筆）"):
-            st.caption("欄位：" + "、".join([str(c) for c in _backup_preview_df.columns]))
-            st.dataframe(_backup_preview_df.head(5), use_container_width=True, hide_index=True)
-    else:
-        st.caption("⚠️ presale_backup_df 目前為空")
 
     if st.button("☁️ 推送目前設定至 Supabase", use_container_width=True):
         ok1 = sb_upsert_rows("case_spec_overrides", [{"case_key": k, "payload": v} for k, v in spec_overrides.items()], "case_key") if spec_overrides else True
@@ -2864,7 +2912,7 @@ with st.sidebar:
     if st.button("🧹 清除舊地圖座標快取", use_container_width=True):
         if os.path.exists(GEO_CACHE_FILE):
             os.remove(GEO_CACHE_FILE)
-        st.success("已清除！下次載入將以 GEO_V4 定位重抓。")
+        st.success("已清除！下次載入將以地號／GEO_V4 定位重抓。")
 
     st.divider()
     auto_enrich_on_output = st.checkbox("輸出／檢視前自動補齊缺漏規格", value=False)
@@ -3024,11 +3072,17 @@ market_reading = calc_market_reading(df_mode_all, case_df, norm_selected_case, d
 
 spec, max_tf = build_spec_from_moi(case_df, district, first_ym, latest_ym) if not is_area_view else ({}, 0)
 backup_spec = lookup_176351_spec(presale_backup_df, norm_selected_case, district) if not is_area_view else {}
+land_no_176351 = backup_spec.get("基地地號", "")
+
+lic_map_for_match = dict(lic_map)
+if not is_area_view and backup_spec.get("建照/使照號碼") and not lic_map_for_match.get(norm_selected_case):
+    lic_map_for_match[norm_selected_case] = format_license_no(backup_spec["建照/使照號碼"])
+
 is_tpe = "台北" in district or "臺北" in district
 matched_lic, cand_df, match_status = (
     match_license(
         norm_selected_case, district, spec.get("基地位置", ""), max_tf,
-        tpe_lic_df if is_tpe else ntpc_lic_df, lic_map, manual_meta=manual_lic_meta,
+        tpe_lic_df if is_tpe else ntpc_lic_df, lic_map_for_match, manual_meta=manual_lic_meta,
     )
     if not is_area_view
     else (None, pd.DataFrame(), "area")
@@ -3114,17 +3168,26 @@ lic_build = (
     or sb_build
     or "待補齊"
 )
-lic_struct = (matched_lic.get("structure", "") if matched_lic else "") or ov.get("房屋結構", "") or "RC"
+lic_struct = (
+    (matched_lic.get("structure", "") if matched_lic else "")
+    or backup_spec.get("房屋結構", "")
+    or ov.get("房屋結構", "")
+    or "RC"
+)
 raw_units = backup_spec.get("棟戶規劃") or (
     f"{matched_lic.get('unit_count')}戶" if matched_lic and matched_lic.get("unit_count") else ""
 ) or sb_units
-lic_units = ov.get("棟戶規劃") or (f"{raw_units}（實登已揭露 {n_filtered} 戶）" if raw_units else spec.get("棟戶規劃", "待補齊"))
+raw_units_str = str(raw_units or "").strip()
+if raw_units_str and (re.fullmatch(r"\d+", raw_units_str) or ("戶" not in raw_units_str and re.search(r"\d+", raw_units_str))):
+    raw_units_str = f"{raw_units_str}戶"
+lic_units = ov.get("棟戶規劃") or (f"{raw_units_str}（實登已揭露 {n_filtered} 戶）" if raw_units_str else spec.get("棟戶規劃", "待補齊"))
 lic_floors = (
     ov.get("樓層規劃")
     or (matched_lic.get("floor_plan", "") if matched_lic else "")
-    or backup_spec.get("樓層規劃")
+    or spec.get("樓層規劃", "")
     or sb_floors
-    or spec.get("樓層規劃", "待補齊")
+    or backup_spec.get("樓層規劃")
+    or "待補齊"
 )
 lic_done = ov.get("完工日期") or (
     (matched_lic.get("completion_date", "") if matched_lic and matched_lic.get("lic_type") == "使照" else "")
@@ -3160,6 +3223,7 @@ spec_items = [
     ("建照/使照號碼", lic_no or "未綁定（可手動鎖定）", False),
     ("投資興建", lic_prop, True),
     ("基地位置", base_loc_val, False),
+    ("基地地號", land_no_176351 or sb_land_no or "待補齊", False),
     ("使用分區", lic_zone, False),
     ("基地面積", lic_area, True),
     ("建築設計", lic_arch, False),
@@ -3373,7 +3437,10 @@ with tab1:
             if len(proj_stats) > 0:
                 q1, q2, q3 = proj_stats["平均單價"].quantile([0.25, 0.5, 0.75]).tolist()
                 for _, r in proj_stats.head(60).iterrows():
-                    coord, _src = geocode_address(r["門牌"], r["行政區"], geo_map, fallback_case_name=r["建案名稱"])
+                    b_s = lookup_176351_spec(presale_backup_df, r["建案名稱"], r["行政區"])
+                    coord, _src = geocode_address(
+                        r["門牌"], r["行政區"], geo_map, fallback_case_name=r["建案名稱"], land_no=b_s.get("基地地號", "")
+                    )
                     if coord:
                         markers_data.append((r, coord))
             center = (
@@ -3401,7 +3468,7 @@ with tab1:
                 ).add_to(m)
             folium.LayerControl().add_to(m)
             st_folium(m, width=None, height=440, key=f"area_map_{deal_mode}", returned_objects=[])
-            st.caption(f"已定位 {len(markers_data)} / {min(len(proj_stats), 60)} 個標的（共用 GEO_V4 / MANUAL:: 座標）。")
+            st.caption(f"已定位 {len(markers_data)} / {min(len(proj_stats), 60)} 個標的（優先以 176351 地號鎖定）。")
 
             with st.expander("⚔️ 多案競品 PK 矩陣（一次勾選 2～6 案並排比較）", expanded=True):
                 pk_candidates = sorted(df["建案名稱"].dropna().unique().tolist())
@@ -3671,15 +3738,26 @@ with tab1:
                     st.image(map_ref, use_container_width=True)
                 else:
                     geo_map = load_json_cache(GEO_CACHE_FILE)
-                    coord, geo_src = geocode_address(spec.get("基地位置", ""), district, geo_map, fallback_case_name=norm_selected_case)
+                    coord, geo_src = geocode_address(
+                        spec.get("基地位置", ""),
+                        district,
+                        geo_map,
+                        fallback_case_name=norm_selected_case,
+                        land_no=land_no_176351,
+                    )
                     src_label_map = {
                         "manual": "已鎖定手動座標",
+                        "land_cache": "已鎖定 176351 地號快取",
+                        "land_arcgis": "176351 地號 ArcGIS 精準定位（已鎖定）",
                         "cache": "GEO_V4 快取",
                         "arcgis": "ArcGIS 精準定位",
                         "nominatim": "OSM 定位",
                         "dist_fallback": "門牌查無，退回行政區中心（建議手動鎖定）",
                     }
-                    st.caption(f"📍 定位來源：{src_label_map.get(geo_src, '未定位')}")
+                    st.caption(
+                        f"📍 定位來源：{src_label_map.get(geo_src, '未定位')}"
+                        + (f"｜地號：{land_no_176351}" if land_no_176351 else "")
+                    )
                     mini_m = create_styled_map(coord or [25.0330, 121.5654], 16 if (coord and geo_src != "dist_fallback") else 13)
                     if coord:
                         folium.Circle(
