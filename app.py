@@ -949,10 +949,10 @@ def _set_cell_bg(cell, hex_color):
 def _force_row_height_xml(row, height_emu):
     """直接在 XML a:tr 上寫死 h 並加 hRule=exact，避免 PowerPoint/Keynote 自動撐高爆框。"""
     tr = row._tr
-    tr.set("h", str(int(max(height_emu, Inches(0.10)))))
-    trPr = tr.trPr
-    if trPr is not None:
-        trPr.set("hRule", "exact")
+    h_val = str(int(max(height_emu, Inches(0.10))))
+    tr.set("h", h_val)
+    trPr = tr.get_or_add_trPr()
+    trPr.set("{http://schemas.openxmlformats.org/drawingml/2006/main}hRule", "exact")
 
 
 def _style_cell(
