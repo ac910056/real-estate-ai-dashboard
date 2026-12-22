@@ -2839,6 +2839,7 @@ with st.sidebar:
     if st.button(f"🔄 一鍵同步雙北實登＋建照使照 (114–{current_roc}年)", use_container_width=True):
         run_full_sync(current_roc)
         st.rerun()
+        
     if not presale_backup_df.empty:
         with st.expander("🔍 176351 預售備查實際資料抽樣（前 5 筆）"):
             st.write("欄位：", list(presale_backup_df.columns))
