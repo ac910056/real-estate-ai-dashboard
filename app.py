@@ -3862,26 +3862,6 @@ with tab_matrix:
 
 # === TAB 3：交易明細 ===
 with tab2:
-    check_kw = st.text_input("快速對帳案名（例：義泰信）", value="義泰信", key="audit_case_kw")
-    if check_kw.strip():
-        raw_hit = df_raw[df_raw["建案名稱"].astype(str).str.contains(check_kw.strip(), na=False)]
-        show_hit = audit_df[audit_df["建案名稱"].astype(str).str.contains(check_kw.strip(), na=False)]
-        st.caption(f"快取原始命中：{len(raw_hit)} 筆｜目前畫面明細：{len(show_hit)} 筆")
-        if not raw_hit.empty:
-            st.dataframe(
-                raw_hit[["交易類型", "交易年月", "交易日", "門牌", "樓層", "總價(萬)", "建坪", "扣車位單價", "是否排除", "備註"]],
-                use_container_width=True,
-                hide_index=True,
-            )
-    st.download_button(
-        "📥 下載目前快取全量 CSV（免找檔案）",
-        data=df_raw.to_csv(index=False).encode("utf-8-sig"),
-        file_name="moi_cache_all.csv",
-        mime="text/csv",
-        use_container_width=True,
-    )
-    st.dataframe(audit_df, use_container_width=True, hide_index=True)
-with tab2:
     st.dataframe(audit_df, use_container_width=True, hide_index=True)
 
 # === TAB 4：新聞動態（只留地產新聞與個案新聞） ===
