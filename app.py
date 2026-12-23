@@ -156,6 +156,7 @@ SUPABASE_KEY = st.secrets.get(
     "SUPABASE_KEY",
     "sb_publishable_8Hnn_pmeNpXOylbikCJHCQ_JzDmj7U1",
 )
+SUPABASE_SERVICE_ROLE_KEY = st.secrets.get("SUPABASE_SERVICE_ROLE_KEY", "")
 SUPABASE_MEDIA_BUCKET = st.secrets.get("SUPABASE_MEDIA_BUCKET", "case-media")
 
 
@@ -163,6 +164,19 @@ def _sb_headers(prefer: str = "", content_type: str = "application/json"):
     headers = {
         "apikey": SUPABASE_KEY,
         "Authorization": f"Bearer {SUPABASE_KEY}",
+    }
+    if content_type:
+        headers["Content-Type"] = content_type
+    if prefer:
+        headers["Prefer"] = prefer
+    return headers
+
+
+def _sb_write_headers(prefer: str = "", content_type: str = "application/json"):
+    write_key = SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY
+    headers = {
+        "apikey": write_key,
+        "Authorization": f"Bearer {write_key}",
     }
     if content_type:
         headers["Content-Type"] = content_type
@@ -2824,12 +2838,197 @@ def fetch_moi_opendata(existing_df=None):
     return combined
 
 
+# --- Supabase lvr_transactions 讀寫與去重 ---
+def _build_dedup_key_series(df_in: pd.DataFrame) -> pd.Series:
+    return df_in.apply(
+        lambda r: "|".join([
+            str(r.get("交易類型", "")).strip(),
+            str(r.get("建案名稱", "")).strip(),
+            str(r.get("門牌", "")).strip(),
+            str(r.get("原始棟及號", "")).strip(),
+            str(r.get("樓層", "")).strip(),
+            str(r.get("交易日", "") or r.get("交易年月", "")).strip(),
+            f"{float(pd.to_numeric(r.get('總價(萬)', 0), errors='coerce') or 0):.1f}",
+            f"{float(pd.to_numeric(r.get('建坪', 0), errors='coerce') or 0):.2f}",
+            f"{float(pd.to_numeric(r.get('車位價(萬)', 0), errors='coerce') or 0):.1f}",
+            "解約" if "解約" in str(r.get("備註", "")) else "",
+        ]),
+        axis=1,
+    )
+
+
+def _normalize_transactions_df(df_in: pd.DataFrame) -> pd.DataFrame:
+    if df_in is None or df_in.empty:
+        return pd.DataFrame()
+    col_map = {
+        "deal_type": "交易類型",
+        "case_name": "建案名稱",
+        "raw_case_name": "原始建案名稱",
+        "district": "行政區",
+        "ym": "交易年月",
+        "tx_date": "交易日",
+        "address": "門牌",
+        "raw_dong": "原始棟及號",
+        "unit_no": "戶號",
+        "floor": "樓層",
+        "total_floors": "總樓層",
+        "main_use": "主要用途",
+        "total_price_wan": "總價(萬)",
+        "building_area_ping": "建坪",
+        "parking_price_wan": "車位價(萬)",
+        "parking_area_ping": "車位坪",
+        "net_unit_price": "扣車位單價",
+        "layout": "格局",
+        "note": "備註",
+        "is_excluded": "是否排除",
+    }
+    out = df_in.rename(columns={k: v for k, v in col_map.items() if k in df_in.columns}).copy()
+
+    for c in ["總價(萬)", "建坪", "車位價(萬)", "車位坪", "扣車位單價"]:
+        if c in out.columns:
+            out[c] = (
+                out[c].astype(str)
+                .str.replace(",", "", regex=False)
+                .str.replace("萬", "", regex=False)
+                .str.replace("坪", "", regex=False)
+                .str.strip()
+            )
+            out[c] = pd.to_numeric(out[c], errors="coerce").fillna(0.0)
+        else:
+            out[c] = 0.0
+
+    for c in [
+        "交易類型", "建案名稱", "原始建案名稱", "行政區", "交易年月", "交易日",
+        "門牌", "原始棟及號", "戶號", "樓層", "總樓層", "主要用途", "格局", "備註", "是否排除",
+    ]:
+        if c not in out.columns:
+            out[c] = ""
+        out[c] = out[c].fillna("").astype(str).str.strip()
+
+    out["建案名稱"] = out["建案名稱"].apply(normalize_case_name)
+    net_area = out["建坪"] - out["車位坪"]
+    out = out[
+        (net_area > 0.5)
+        & (out["扣車位單價"] > 0)
+        & ~((out["總價(萬)"] > 0) & (out["車位價(萬)"] >= out["總價(萬)"] * 0.95))
+    ].copy()
+
+    out["dedup_key"] = _build_dedup_key_series(out)
+    out = out[out["dedup_key"] != ""].drop_duplicates(subset=["dedup_key"], keep="last").copy()
+    return out
+
+
+def sync_df_to_supabase_transactions(df_src: pd.DataFrame, batch_size: int = 500):
+    write_key = SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY
+    if not SUPABASE_REST_URL or not write_key:
+        return False, 0, "尚未設定 Supabase 連線金鑰"
+
+    norm_df = _normalize_transactions_df(df_src)
+    if norm_df.empty:
+        return False, 0, "沒有可寫入的有效成交資料"
+
+    records = [
+        {
+            "dedup_key": r["dedup_key"],
+            "deal_type": r["交易類型"],
+            "case_name": r["建案名稱"],
+            "raw_case_name": r["原始建案名稱"],
+            "district": r["行政區"],
+            "ym": r["交易年月"],
+            "tx_date": r["交易日"],
+            "address": r["門牌"],
+            "raw_dong": r["原始棟及號"],
+            "unit_no": r["戶號"],
+            "floor": r["樓層"],
+            "total_floors": r["總樓層"],
+            "main_use": r["主要用途"],
+            "total_price_wan": float(r["總價(萬)"]),
+            "building_area_ping": float(r["建坪"]),
+            "parking_price_wan": float(r["車位價(萬)"]),
+            "parking_area_ping": float(r["車位坪"]),
+            "net_unit_price": float(r["扣車位單價"]),
+            "layout": r["格局"],
+            "note": r["備註"],
+            "is_excluded": r["是否排除"] or "否",
+        }
+        for _, r in norm_df.iterrows()
+    ]
+
+    pushed = 0
+    for i in range(0, len(records), batch_size):
+        chunk = records[i : i + batch_size]
+        resp = requests.post(
+            f"{SUPABASE_REST_URL}/lvr_transactions",
+            params={"on_conflict": "dedup_key"},
+            headers=_sb_write_headers("resolution=merge-duplicates,return=minimal"),
+            json=chunk,
+            timeout=30,
+        )
+        if resp.status_code not in (200, 201, 204):
+            return False, pushed, f"HTTP {resp.status_code}: {resp.text[:200]}"
+        pushed += len(chunk)
+    return True, pushed, f"已同步 {pushed} 筆至 public.lvr_transactions"
+
+
+@st.cache_data(ttl=300)
+def load_supabase_transactions(max_pages: int = 100) -> pd.DataFrame:
+    if not SUPABASE_REST_URL or not SUPABASE_KEY:
+        return pd.DataFrame()
+    page_size, offset, all_rows = 1000, 0, []
+    try:
+        for _ in range(max_pages):
+            headers = _sb_headers()
+            headers["Range-Unit"] = "items"
+            headers["Range"] = f"{offset}-{offset + page_size - 1}"
+            resp = requests.get(
+                f"{SUPABASE_REST_URL}/lvr_transactions",
+                params={"select": "*", "order": "id.asc"},
+                headers=headers,
+                timeout=20,
+            )
+            if resp.status_code not in (200, 206):
+                break
+            rows = resp.json() or []
+            if not rows:
+                break
+            all_rows.extend(rows)
+            if len(rows) < page_size:
+                break
+            offset += page_size
+    except Exception:
+        return pd.DataFrame()
+    return _normalize_transactions_df(pd.DataFrame(all_rows)) if all_rows else pd.DataFrame()
+
+
+def _parse_uploaded_lvr_file(uploaded_file) -> pd.DataFrame:
+    name, raw_bytes = uploaded_file.name.lower(), uploaded_file.getvalue()
+    if name.endswith(".zip"):
+        parsed, _, _ = parse_moi_zip(raw_bytes)
+        return _normalize_transactions_df(parsed)
+    if name.endswith(".pkl"):
+        return _normalize_transactions_df(pd.read_pickle(io.BytesIO(raw_bytes)))
+    for enc in ("utf-8-sig", "cp950", "big5"):
+        try:
+            df_csv = pd.read_csv(io.BytesIO(raw_bytes), encoding=enc, low_memory=False)
+            if not df_csv.empty:
+                return _normalize_transactions_df(df_csv)
+        except Exception:
+            continue
+    return pd.DataFrame()
+
+
 def run_full_sync(current_roc):
     with st.spinner("同步雙北預售＋成屋實登、176351 備查與建照使照中..."):
         live = fetch_moi_opendata(existing_df=st.session_state.get("live_df"))
         if not live.empty:
             st.session_state["live_df"] = live
             st.success(f"實登更新：共 {len(live)} 筆")
+            ok_tx, _cnt_tx, msg_tx = sync_df_to_supabase_transactions(live)
+            if ok_tx:
+                load_supabase_transactions.clear()
+                st.success(f"🗄️ Supabase 同步：{msg_tx}")
+            else:
+                st.warning(f"※ Supabase 實登寫入略過（{msg_tx}）")
         else:
             st.warning("內政部伺服器未回傳有效資料。")
 
@@ -2971,6 +3170,31 @@ with st.sidebar:
             os.remove(GEO_CACHE_FILE)
         st.success("已清除！下次載入將以實登門牌定位重抓。")
 
+    with st.expander("📤 手動更新實登", expanded=False):
+        manual_lvr_file = st.file_uploader(
+            "上傳實價登錄檔案（ZIP / CSV / PKL）",
+            type=["zip", "csv", "pkl"],
+            key="manual_lvr_uploader",
+        )
+        if st.button("⬆️ 寫入 Supabase 並合併快取", key="btn_manual_lvr_sync", use_container_width=True):
+            if manual_lvr_file is None:
+                st.warning("請先選擇要上傳的實價登錄檔案。")
+            else:
+                with st.spinner("解析並同步至 Supabase..."):
+                    up_df = _parse_uploaded_lvr_file(manual_lvr_file)
+                    ok, cnt, msg = sync_df_to_supabase_transactions(up_df)
+                    if ok:
+                        load_supabase_transactions.clear()
+                        sb_tx_df = load_supabase_transactions()
+                        base_df = st.session_state.get("live_df", pd.DataFrame())
+                        merged_df = _normalize_transactions_df(pd.concat([base_df, sb_tx_df, up_df], ignore_index=True))
+                        st.session_state["live_df"] = merged_df
+                        merged_df.to_pickle(CACHE_FILE)
+                        st.success(f"{msg}；目前快取共 {len(merged_df)} 筆。")
+                        st.rerun()
+                    else:
+                        st.error(f"更新失敗：{msg}")
+
     st.divider()
     auto_enrich_on_output = st.checkbox("輸出／檢視前自動補齊缺漏規格", value=False)
     exclude_bad = st.checkbox("排除一樓店面與解約戶", value=True)
@@ -2981,6 +3205,13 @@ with st.sidebar:
     src_cols = st.columns(2)
     for idx, (label, url) in enumerate(EXTERNAL_SOURCES[:5]):
         src_cols[idx % 2].link_button(label, url, use_container_width=True)
+
+sb_tx_df = load_supabase_transactions()
+base_live_df = st.session_state.get("live_df", pd.DataFrame())
+if not sb_tx_df.empty or not base_live_df.empty:
+    merged_live = _normalize_transactions_df(pd.concat([base_live_df, sb_tx_df], ignore_index=True))
+    if not merged_live.empty:
+        st.session_state["live_df"] = merged_live
 
 df_raw = st.session_state.get("live_df", pd.DataFrame())
 ntpc_lic_df = st.session_state.get("ntpc_lic_df", pd.DataFrame())
