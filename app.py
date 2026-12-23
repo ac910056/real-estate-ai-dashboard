@@ -62,6 +62,8 @@ ALIAS_MAP_FILE = "case_alias_map.json"
 SNAPSHOT_FILE = "sync_snapshot.json"
 MEDIA_META_FILE = "case_media_meta.json"
 DEDUP_AUDIT_CSV = "sync_dedup_audit.csv"
+PREV_BATCHES_FILE = "synced_prev_batches.json"
+MOI_OPENDATA_PAGE_URL = "https://plvr.land.moi.gov.tw/Opendata"
 MEDIA_DIR = "case_media"
 os.makedirs(MEDIA_DIR, exist_ok=True)
 
@@ -2659,12 +2661,72 @@ def match_resale_to_presale_case(combined_df):
     return combined_df, matched_cnt
 
 
+def discover_moi_previous_urls(session):
+    """自動解析內政部 OpenData 頁面上『前期下載』的所有 CSV ZIP 連結。"""
+    found = []
+    seen = set()
+    try:
+        resp = session.get(MOI_OPENDATA_PAGE_URL, timeout=25)
+        if resp.status_code != 200:
+            return []
+        html_text = resp.text
+        for m in re.finditer(
+            r'href=["\']([^"\']*DownloadHistory\?[^"\']*fileName=(\d{8})[^"\']*)["\']',
+            html_text,
+            flags=re.I,
+        ):
+            raw_href, ymd = m.group(1), m.group(2)
+            full_url = urllib.parse.urljoin("https://plvr.land.moi.gov.tw/", html.unescape(raw_href))
+            if ymd not in seen:
+                seen.add(ymd)
+                found.append((f"前期-{ymd}", full_url))
+
+        if not found:
+            for m in re.finditer(
+                r'href=["\']([^"\']*(?:DownloadHistory|Download)[^"\']*(\d{8})[^"\']*)["\']',
+                html_text,
+                flags=re.I,
+            ):
+                raw_href, ymd = m.group(1), m.group(2)
+                if "xml" in raw_href.lower():
+                    continue
+                full_url = urllib.parse.urljoin("[https://plvr.land.moi.gov.tw/](https://plvr.land.moi.gov.tw/)", html.unescape(raw_href))
+                if ymd not in seen:
+                    seen.add(ymd)
+                    found.append((f"前期-{ymd}", full_url))
+
+        found.sort(key=lambda x: x[0])
+    except Exception:
+        return []
+    return found
+
+
 def fetch_moi_opendata(existing_df=None):
     dfs, ok_list, fail_list = [], [], []
     total_skipped = 0
+    synced_prev = load_json_cache(PREV_BATCHES_FILE)
+    if not isinstance(synced_prev, dict):
+        synced_prev = {}
+
     with requests.Session() as sess:
         sess.headers.update({"User-Agent": "Mozilla/5.0"})
-        for label, u in MOI_URLS:
+
+        prev_urls = discover_moi_previous_urls(sess)
+        new_prev_urls = [(lbl, u) for lbl, u in prev_urls if not synced_prev.get(lbl)]
+
+        season_urls = [(lbl, u) for lbl, u in MOI_URLS if lbl != "當期"]
+        current_urls = [(lbl, u) for lbl, u in MOI_URLS if lbl == "當期"]
+        target_urls = season_urls + new_prev_urls + current_urls
+
+        if prev_urls:
+            st.caption(
+                f"🔍 自動偵測到前期下載共 {len(prev_urls)} 包（本次新增待抓 {len(new_prev_urls)} 包，"
+                f"先前已抓 {len(prev_urls) - len(new_prev_urls)} 包）"
+            )
+        else:
+            st.caption("ℹ️ 未從下載頁解析到前期下載連結，將先同步歷季與當期。")
+
+        for label, u in target_urls:
             success, last_err = False, ""
             for _attempt in range(2):
                 try:
@@ -2682,6 +2744,8 @@ def fetch_moi_opendata(existing_df=None):
                             n_res = int((part["交易類型"] == "成屋").sum())
                             ym_min, ym_max = part["交易年月"].min(), part["交易年月"].max()
                             ok_list.append(f"{label}({ym_min}~{ym_max}, 預{n_pre}/成{n_res})")
+                            if label.startswith("前期-"):
+                                synced_prev[label] = datetime.now().strftime("%Y-%m-%d %H:%M")
                             success = True
                             break
                         last_err = f"無資料(略過{skipped})"
@@ -2693,6 +2757,8 @@ def fetch_moi_opendata(existing_df=None):
             if not success:
                 fail_list.append(f"{label}({last_err})")
             time.sleep(0.4)
+
+    save_json_cache(PREV_BATCHES_FILE, synced_prev)
 
     st.session_state["last_sync_diag"] = {
         "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -2826,9 +2892,9 @@ current_roc = datetime.now().year - 1911
 
 def _render_source_preview_5(label, df_src, exp_key):
     if isinstance(df_src, pd.DataFrame) and not df_src.empty:
-        with st.expander(f"🔍 查看前 5 筆（{label}｜{len(df_src)} 筆）", key=exp_key):
+        with st.expander(f"🔍 查看全部（{label}｜{len(df_src)} 筆）", key=exp_key):
             st.caption("欄位：" + "、".join([str(c) for c in df_src.columns[:12]]))
-            st.dataframe(df_src.head(5), use_container_width=True, hide_index=True)
+            st.dataframe(df_src, use_container_width=True, hide_index=True)
     else:
         st.caption(f"🔍 {label}：目前無資料")
 
@@ -2874,7 +2940,7 @@ with st.sidebar:
             st.caption(f"{label}：尚未建立快取")
         _render_source_preview_5(label, df_c, f"exp_{sk}")
 
-    with st.expander("📦 雙北建照／使照分流抽樣（各前 5 筆）", key="exp_lic_split"):
+    with st.expander("📦 雙北建照／使照分流檢視（全部）", key="exp_lic_split"):
         _render_source_preview_5("新北建照", st.session_state.get("ntpc_build_lic_df"), "exp_nb_b")
         _render_source_preview_5("新北使照", st.session_state.get("ntpc_use_lic_df"), "exp_nb_u")
         _render_source_preview_5("台北建照", st.session_state.get("tpe_build_lic_df"), "exp_tb_b")
@@ -3126,7 +3192,6 @@ lic_no = format_license_no(
     or ov.get("建照/使照號碼", "")
     or sb_lic_no
 )
-# 投資興建只取起造人／投資興建／建設，不寫入負責人
 lic_prop = (
     (matched_lic.get("proprietor", "") if matched_lic else "")
     or backup_spec.get("投資興建", "")
