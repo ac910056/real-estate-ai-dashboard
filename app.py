@@ -4250,6 +4250,32 @@ with tab1:
                 if not persp_ref and not floorplan_ref:
                     st.caption("尚未上傳此案專屬外觀透視圖或平面圖，可於左側展開區上傳並同步至雲端。")
 
+                st.markdown('<div class="spec-section-title">➢ 基地位置小地圖</div>', unsafe_allow_html=True)
+                geo_map_case = load_json_cache(GEO_CACHE_FILE)
+                land_clean_case = clean_land_no_for_geo(backup_spec.get("地號") or ov.get("地號") or "")
+                geo_target_case = f"{district} {land_clean_case}".strip() if land_clean_case else base_loc_val
+                case_coord, case_geo_src = geocode_address(
+                    geo_target_case, district, geo_map_case, fallback_case_name=norm_selected_case
+                )
+                if case_coord:
+                    m_case = create_styled_map(case_coord, 15)
+                    tag_html_case = (
+                        f'<div style="display:inline-flex;align-items:center;gap:5px;background:#FFFFFF;'
+                        f'border:1.5px solid #B89758;border-radius:999px;padding:3px 9px;font-size:11.5px;'
+                        f'font-weight:700;color:#1E293B;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.14);">'
+                        f'<span style="width:8px;height:8px;border-radius:50%;background:#B89758;display:inline-block;"></span>'
+                        f'{html.escape(selected_case)}｜{avg_unit:.1f}萬</div>'
+                    )
+                    folium.Marker(
+                        location=case_coord,
+                        tooltip=f"{selected_case}｜{geo_target_case}",
+                        icon=folium.DivIcon(html=tag_html_case),
+                    ).add_to(m_case)
+                    st_folium(m_case, width=None, height=280, key=f"case_map_{deal_mode}_{norm_selected_case}", returned_objects=[])
+                    st.caption(f"定位來源：`{case_geo_src}`｜查詢基準：{geo_target_case}")
+                else:
+                    st.caption("目前無法解析此案座標，請確認地號或門牌是否完整。")
+
                 st.markdown('<div class="spec-section-title">➢ 官方資料來源</div>', unsafe_allow_html=True)
                 o_cols = st.columns(2)
                 for idx, (label, url) in enumerate(EXTERNAL_SOURCES[:5]):
