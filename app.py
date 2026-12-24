@@ -32,14 +32,17 @@ except ModuleNotFoundError:
 
 try:
     from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
     from pptx.dml.color import RGBColor
+    from pptx.enum.chart import XL_CHART_TYPE, XL_LABEL_POSITION, XL_LEGEND_POSITION
     from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
     from pptx.oxml import parse_xml
     from pptx.util import Inches, Pt
 
     PPTX_AVAILABLE = True
 except ModuleNotFoundError:
-    Presentation = RGBColor = MSO_ANCHOR = PP_ALIGN = parse_xml = Inches = Pt = None
+    Presentation = CategoryChartData = RGBColor = MSO_ANCHOR = PP_ALIGN = parse_xml = Inches = Pt = None
+    XL_CHART_TYPE = XL_LABEL_POSITION = XL_LEGEND_POSITION = None
     PPTX_AVAILABLE = False
 
 # --- 網頁設定（含專屬分頁圖示與預設展開側邊欄） ---
@@ -1112,6 +1115,7 @@ def export_3slide_pptx(
     latest_roc_yr=115,
     case_df=None,
     pacing_insights=None,
+    fp_info=None,
 ):
     if not PPTX_AVAILABLE:
         return None
@@ -1256,7 +1260,7 @@ def export_3slide_pptx(
 
     img_x, img_w = Inches(0.50), Inches(5.78)
     persp_y = Inches(0.94)
-    persp_h = Inches(6.30)  # 向下延伸至原本小地圖底部位置
+    persp_h = Inches(6.30)
     _add_rect_bar(s1, img_x, persp_y, img_w, persp_h, "FFFFFF", line_hex="E2E8F0")
     ok_p = _add_picture_contain(
         s1,
@@ -1278,7 +1282,7 @@ def export_3slide_pptx(
         pr.font.size = Pt(13)
         pr.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
 
-    # === 選配第 2 頁：標準層平面圖（有上傳平面圖時自動變 4 頁） ===
+    # === 選配第 2 頁：標準層平面圖 ===
     if floorplan_path and os.path.exists(floorplan_path):
         s_fp = prs.slides.add_slide(blank)
         add_header(s_fp, case_name, "FLOOR PLAN")
@@ -1294,7 +1298,7 @@ def export_3slide_pptx(
             fp_box_h - Inches(0.20),
         )
 
-    # === 銷控矩陣頁（無平面圖為第 2 頁，有平面圖為第 3 頁；全樓層自動縮放不超框） ===
+    # === 銷控矩陣頁 ===
     s2 = prs.slides.add_slide(blank)
     add_header(s2, case_name, "SALES MATRIX")
 
@@ -1330,7 +1334,7 @@ def export_3slide_pptx(
     lr_mid.font.color.rgb = RGBColor(0xE2, 0xE8, 0xF0)
 
     if matrix_df is not None and not matrix_df.empty:
-        disp_matrix = matrix_df.copy()  # 解除 24 層上限，完整顯示全部樓層
+        disp_matrix = matrix_df.copy()
         unit_cols = list(disp_matrix.columns)
         n_cols = len(unit_cols) + 1
         has_area = bool(unit_area_row)
@@ -1338,7 +1342,8 @@ def export_3slide_pptx(
         n_rows = 1 + (1 if has_area else 0) + (1 if has_avg_p else 0) + len(disp_matrix)
 
         tbl_left, tbl_top = Inches(0.35), Inches(1.40)
-        tbl_w, tbl_h = Inches(12.63), Inches(5.82)
+        tbl_w = Inches(12.63)
+        tbl_h = Inches(5.52) if fp_info else Inches(5.82)
         row_h_2 = max(int(Inches(0.085)), int(tbl_h / max(n_rows, 1)))
         actual_tbl_h = min(int(tbl_h), row_h_2 * n_rows)
 
@@ -1398,6 +1403,236 @@ def export_3slide_pptx(
                 _style_cell(cc, clean_txt, size=f_body, bold=bool(is_new and clean_txt), color="B91C1C" if is_new else "1E293B", bg=zebra_bg, pad_lr=0.004, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
                 _set_cell_borders(cc, top="E2E8F0", bottom=bot_c, left="E2E8F0", right="E2E8F0")
             cur_r += 1
+
+        if fp_info:
+            fp_box = s2.shapes.add_textbox(Inches(0.35), tbl_top + actual_tbl_h + Inches(0.06), tbl_w, Inches(0.28))
+            fptf = fp_box.text_frame
+            fptf.vertical_anchor = MSO_ANCHOR.MIDDLE
+            fptf.margin_left = fptf.margin_right = fptf.margin_top = fptf.margin_bottom = Inches(0)
+            fpp = fptf.paragraphs[0]
+            fpp.alignment = PP_ALIGN.LEFT
+            fpr = fpp.add_run()
+            fpr.text = (
+                f"📐 樓層價差分析：平均每升 1 層 {fp_info['slope']:+.2f} 萬/坪｜"
+                f"高樓層均 {fp_info['high_avg']} 萬 vs 低樓層均 {fp_info['low_avg']} 萬（價差 {fp_info['spread_pct']:+.1f}%）"
+            )
+            fpr.font.name = FONT_CN
+            fpr.font.size = Pt(8.8)
+            fpr.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
+
+    # === 銷控表後面一頁：每月成交趨勢與單價走勢（雙軸原生圖表） ===
+    if case_df is not None and not case_df.empty and "交易年月" in case_df.columns:
+        monthly_df = (
+            case_df.groupby("交易年月")
+            .agg(交易筆數=("門牌", "count"), 平均單價=("扣車位單價", "mean"))
+            .reset_index()
+            .sort_values("交易年月")
+        )
+        if not monthly_df.empty:
+            s_trend = prs.slides.add_slide(blank)
+            add_header(s_trend, case_name, "MONTHLY TREND")
+
+            t_sub = s_trend.shapes.add_textbox(Inches(0.50), Inches(0.92), Inches(8.60), Inches(0.38))
+            ttf = t_sub.text_frame
+            ttf.margin_left = ttf.margin_right = ttf.margin_top = ttf.margin_bottom = Inches(0)
+            tp = ttf.paragraphs[0]
+            tr_cn = tp.add_run()
+            tr_cn.text = "每月成交趨勢與單價走勢"
+            tr_cn.font.name = FONT_TITLE
+            tr_cn.font.size = Pt(17.5)
+            tr_cn.font.bold = True
+            tr_cn.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
+            tr_en = tp.add_run()
+            tr_en.text = f"   {monthly_df['交易年月'].iloc[0]} – {monthly_df['交易年月'].iloc[-1]}"
+            tr_en.font.name = FONT_CN
+            tr_en.font.size = Pt(10.0)
+            tr_en.font.bold = True
+            tr_en.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+
+            # 右上角 KPI 摘要條
+            m_peak_row = monthly_df.sort_values("交易筆數", ascending=False).iloc[0]
+            m_avg_cnt = monthly_df["交易筆數"].mean()
+            kpi_cards = [
+                ("統計月數", f"{len(monthly_df)} 個月", "1E3A5F"),
+                ("單月高峰", f"{int(m_peak_row['交易筆數'])} 筆 ({m_peak_row['交易年月']})", "2563EB"),
+                ("月均成交", f"{m_avg_cnt:.1f} 筆/月", "B45309"),
+            ]
+            card_w, card_gap, card_y, card_h = Inches(2.05), Inches(0.14), Inches(0.88), Inches(0.56)
+            start_kx = Inches(12.83) - (card_w * 3 + card_gap * 2)
+            for idx_k, (kl, kv, kc) in enumerate(kpi_cards):
+                kx = start_kx + idx_k * (card_w + card_gap)
+                _add_rect_bar(s_trend, kx, card_y, card_w, card_h, "F8FAFC", line_hex="E2E8F0")
+                _add_rect_bar(s_trend, kx, card_y, Inches(0.05), card_h, kc)
+                kb = s_trend.shapes.add_textbox(kx + Inches(0.12), card_y + Inches(0.04), card_w - Inches(0.16), card_h - Inches(0.08))
+                kbtf = kb.text_frame
+                kbtf.vertical_anchor = MSO_ANCHOR.MIDDLE
+                kbtf.margin_left = kbtf.margin_right = kbtf.margin_top = kbtf.margin_bottom = Inches(0)
+                kp0 = kbtf.paragraphs[0]
+                rk0 = kp0.add_run()
+                rk0.text = f"{kl}\n"
+                rk0.font.name = FONT_CN
+                rk0.font.size = Pt(8.2)
+                rk0.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+                rk1 = kp0.add_run()
+                rk1.text = kv
+                rk1.font.name = FONT_CN
+                rk1.font.size = Pt(11.0)
+                rk1.font.bold = True
+                rk1.font.color.rgb = RGBColor.from_string(kc)
+
+            # 圖表外框
+            chart_bg_x, chart_bg_y, chart_bg_w, chart_bg_h = Inches(0.50), Inches(1.58), Inches(12.33), Inches(5.60)
+            _add_rect_bar(s_trend, chart_bg_x, chart_bg_y, chart_bg_w, chart_bg_h, "FFFFFF", line_hex="E2E8F0")
+
+            bar_data = CategoryChartData()
+            bar_data.categories = monthly_df["交易年月"].astype(str).tolist()
+            bar_data.add_series("交易筆數", monthly_df["交易筆數"].astype(int).tolist())
+            chart_shape = s_trend.shapes.add_chart(
+                XL_CHART_TYPE.COLUMN_CLUSTERED,
+                chart_bg_x + Inches(0.20),
+                chart_bg_y + Inches(0.18),
+                chart_bg_w - Inches(0.40),
+                chart_bg_h - Inches(0.32),
+                bar_data,
+            )
+            chart = chart_shape.chart
+            chart.has_title = False
+            chart.has_legend = True
+            chart.legend.position = XL_LEGEND_POSITION.TOP
+            chart.legend.include_in_layout = False
+            chart.legend.font.name = FONT_CN
+            chart.legend.font.size = Pt(10.5)
+            chart.legend.font.color.rgb = RGBColor(0x33, 0x41, 0x55)
+
+            bar_plot = chart.plots[0]
+            bar_plot.gap_width = 75
+            s_bar = bar_plot.series[0]
+            s_bar.format.fill.solid()
+            s_bar.format.fill.fore_color.rgb = RGBColor(0x25, 0x63, 0xEB)
+            s_bar.format.line.fill.background()
+            s_bar.has_data_labels = True
+            s_bar.data_labels.position = XL_LABEL_POSITION.OUTSIDE_END
+            s_bar.data_labels.font.name = FONT_CN
+            s_bar.data_labels.font.size = Pt(9.5)
+            s_bar.data_labels.font.bold = True
+            s_bar.data_labels.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
+
+            cat_axis = chart.category_axis
+            cat_axis.tick_labels.font.name = FONT_CN
+            cat_axis.tick_labels.font.size = Pt(9.0)
+            cat_axis.tick_labels.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
+            cat_axis.has_major_gridlines = False
+
+            val_axis = chart.value_axis
+            max_c = max(int(monthly_df["交易筆數"].max()), 5)
+            val_axis.minimum_scale = 0
+            val_axis.maximum_scale = float(int(max_c * 1.28) + 1)
+            val_axis.has_major_gridlines = True
+            val_axis.major_gridlines.format.line.color.rgb = RGBColor(0xE2, 0xE8, 0xF0)
+            val_axis.tick_labels.font.name = FONT_CN
+            val_axis.tick_labels.font.size = Pt(9.0)
+            val_axis.tick_labels.font.color.rgb = RGBColor(0x25, 0x63, 0xEB)
+
+            # 同圖副座標軸：桃紅折線（平均單價）
+            price_vals = [round(float(v), 1) for v in monthly_df["平均單價"].tolist()]
+            max_p = max(price_vals) if price_vals else 100.0
+            min_p = min(price_vals) if price_vals else 0.0
+            p_max_scale = round(max_p * 1.18, 1)
+            p_min_scale = round(max(0.0, min_p * 0.72), 1)
+
+            cats_xml = "".join(
+                f'<c:pt idx="{i}"><c:v>{html.escape(str(ym))}</c:v></c:pt>'
+                for i, ym in enumerate(monthly_df["交易年月"].astype(str).tolist())
+            )
+            vals_xml = "".join(
+                f'<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>'
+                for i, v in enumerate(price_vals)
+            )
+            n_pts = len(price_vals)
+            line_chart_xml = f"""
+            <c:lineChart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+                         xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+              <c:grouping val="standard"/>
+              <c:varyColors val="0"/>
+              <c:ser>
+                <c:idx val="1"/>
+                <c:order val="1"/>
+                <c:tx><c:v>平均單價 (萬/坪)</c:v></c:tx>
+                <c:spPr>
+                  <a:ln w="31750" cap="rnd">
+                    <a:solidFill><a:srgbClr val="E11D48"/></a:solidFill>
+                  </a:ln>
+                </c:spPr>
+                <c:marker>
+                  <c:symbol val="circle"/>
+                  <c:size val="8"/>
+                  <c:spPr>
+                    <a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>
+                    <a:ln w="25400"><a:solidFill><a:srgbClr val="E11D48"/></a:solidFill></a:ln>
+                  </c:spPr>
+                </c:marker>
+                <c:dLbls>
+                  <c:numFmt formatCode="0.0" sourceLinked="0"/>
+                  <c:txPr>
+                    <a:bodyPr/><a:lstStyle/>
+                    <a:p><a:pPr><a:defRPr sz="850" b="1"><a:solidFill><a:srgbClr val="E11D48"/></a:solidFill><a:ea typeface="Microsoft JhengHei"/></a:defRPr></a:pPr></a:p>
+                  </c:txPr>
+                  <c:dLblPos val="t"/>
+                  <c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/>
+                </c:dLbls>
+                <c:cat>
+                  <c:strLit><c:ptCount val="{n_pts}"/>{cats_xml}</c:strLit>
+                </c:cat>
+                <c:val>
+                  <c:numLit><c:formatCode>0.0</c:formatCode><c:ptCount val="{n_pts}"/>{vals_xml}</c:numLit>
+                </c:val>
+                <c:smooth val="1"/>
+              </c:ser>
+              <c:axId val="2001"/>
+              <c:axId val="2002"/>
+            </c:lineChart>
+            """
+            sec_cat_ax_xml = """
+            <c:catAx xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+                     xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+              <c:axId val="2001"/>
+              <c:scaling><c:orientation val="minMax"/></c:scaling>
+              <c:delete val="1"/>
+              <c:axPos val="b"/>
+              <c:crossAx val="2002"/>
+              <c:crosses val="autoZero"/>
+              <c:auto val="1"/>
+              <c:lblAlgn val="ctr"/>
+              <c:lblOffset val="100"/>
+            </c:catAx>
+            """
+            sec_val_ax_xml = f"""
+            <c:valAx xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+                     xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+              <c:axId val="2002"/>
+              <c:scaling>
+                <c:orientation val="minMax"/>
+                <c:max val="{p_max_scale}"/>
+                <c:min val="{p_min_scale}"/>
+              </c:scaling>
+              <c:delete val="0"/>
+              <c:axPos val="r"/>
+              <c:numFmt formatCode="0.0" sourceLinked="0"/>
+              <c:majorTickMark val="none"/>
+              <c:tickLblPos val="nextTo"/>
+              <c:txPr>
+                <a:bodyPr/><a:lstStyle/>
+                <a:p><a:pPr><a:defRPr sz="900"><a:solidFill><a:srgbClr val="E11D48"/></a:solidFill><a:ea typeface="Microsoft JhengHei"/></a:defRPr></a:pPr></a:p>
+              </c:txPr>
+              <c:crossAx val="2001"/>
+              <c:crosses val="max"/>
+              <c:crossBetween val="between"/>
+            </c:valAx>
+            """
+            plot_area = chart._chartSpace.chart.plotArea
+            plot_area.append(parse_xml(line_chart_xml))
+            plot_area.append(parse_xml(sec_cat_ax_xml))
+            plot_area.append(parse_xml(sec_val_ax_xml))
 
     # === 最後一頁：戶型結構與去化節奏（左下放銷售洞察、右下放開案前12個月節奏） ===
     s3 = prs.slides.add_slide(blank)
@@ -1801,13 +2036,13 @@ def auto_fill_spec_with_search(case_name, dist, lic_no="", builder="", base_loc=
     prompt = f"""
     請透過 Google 搜尋查詢台灣建案「{case_name}」（位於 {dist}，已知線索：{hint_str}）的建照資料與公開規格。
     請嚴格依以下來源查詢並只回傳合法 JSON 物件（不要有 ```json 標記或多餘文字），查不到的欄位請填空字串 ""：
-    - 基地面積：搜尋建照上的基地面積，並換算成「坪」（例如 1,234.5坪）；也可參考 591 新建案
-    - 建築設計：搜尋建照上的「設計人」（也可參考 591）
-    - 營造公司：搜尋建照上的「承造人」（也可參考 591）
-    - 樓層規劃：搜尋建照「層棟戶數」裡的地上幾層、地下幾層（格式如 18F / B4；也可參考 591）
-    - 公設比：搜尋 591 新建案的公設比
-    - 完工日期：搜尋 591 新建案的預期完工日期
-    - 個案特色：搜尋 591、樂居網、新聞或其他地產網站，列出本案 2 個核心賣點（如近捷運站、建材配備、保固、地段環境等），必須是 2 點、各一行字、簡短精煉，中間用換行符號 \\n 分隔
+- 基地面積：搜尋建照上的基地面積，並換算成「坪」（例如 1,234.5坪）；也可參考 591 新建案
+- 建築設計：搜尋建照上的「設計人」（也可參考 591）
+- 營造公司：搜尋建照上的「承造人」（也可參考 591）
+- 樓層規劃：搜尋建照「層棟戶數」裡的地上幾層、地下幾層（格式如 18F / B4；也可參考 591）
+- 公設比：搜尋 591 新建案的公設比
+- 完工日期：搜尋 591 新建案的預期完工日期
+- 個案特色：搜尋 591、樂居網、新聞或其他地產網站，列出本案 2 個核心賣點（如近捷運站、建材配備、保固、地段環境等），必須是 2 點、各一行字、簡短精煉，中間用換行符號 \\n 分隔
 
     JSON 格式：
     {{
@@ -2436,7 +2671,7 @@ def build_styled_excel(
         is_sep = idx > 0 and bldg_groups[idx] != bldg_groups[idx - 1]
         is_last = idx == len(units) - 1
         sub_u = pivot_src[pivot_src["橫軸戶別"] == u]
-        avg_a = sub_u["建坪"].mean() if not sub_u.empty else float("nan")
+        avg_a = (sub_u["建坪"] - sub_u.get("車位坪", 0)).mean() if not sub_u.empty else float("nan")
         t_avg = sub_u["總價(萬)"].mean() if not sub_u.empty else float("nan")
         t_avg_str = f"{t_avg:,.0f}萬" if pd.notna(t_avg) else "-"
         for offset, val in enumerate([u, f"{avg_a:.1f}坪" if pd.notna(avg_a) else "-", t_avg_str]):
@@ -3116,7 +3351,7 @@ with st.sidebar:
 
     st.divider()
     st.markdown("### 資料管理")
-    st.caption("📄 PPT 匯出：動態 3／4 頁版（含全樓層縮放）")
+    st.caption("📄 PPT 匯出：動態 4／5 頁版（含趨勢圖專頁與全樓層縮放）")
     sb_projects_map = load_supabase_projects_map()
     st.caption(
         f"🗄️ Supabase 閉環：{'已連線' if SUPABASE_REST_URL and SUPABASE_KEY else '未設定'}"
@@ -3499,9 +3734,9 @@ lic_done = ov.get("完工日期") or (
     (matched_lic.get("completion_date", "") if matched_lic and matched_lic.get("lic_type") == "使照" else "")
     or "施工中 / 未核使"
 )
-lic_launch = ov.get("推案時間") or (
-    f"{launch_first_ym.replace('-', '年')}月（依未篩首筆實登）" if "-" in launch_first_ym else "待補齊"
-)
+_launch_base = f"{launch_first_ym.replace('-', '年')}月" if "-" in launch_first_ym else "待補齊"
+_sales_rate_str = f"，銷售率{abs_info['absorption_rate']:.1f}%" if abs_info.get("absorption_rate") is not None else ""
+lic_launch = ov.get("推案時間") or (f"{_launch_base}{_sales_rate_str}" if _launch_base != "待補齊" else "待補齊")
 lic_ratio = ov.get("公設比") or spec.get("實測公設比", "待補齊")
 
 base_loc_val = ov.get("基地位置") or backup_spec.get("基地位置") or spec.get("基地位置", "待補齊")
@@ -3578,7 +3813,7 @@ if not is_area_view and n_filtered > 0:
     grid = {}
     for u in units_list:
         sub_u = pivot_src[pivot_src["橫軸戶別"] == u]
-        avg_ping = sub_u["建坪"].mean()
+        avg_ping = (sub_u["建坪"] - sub_u.get("車位坪", 0)).mean()
         unit_area_row_pptx[u] = f"{avg_ping:.1f}坪" if pd.notna(avg_ping) else "-"
         t_avg = sub_u["總價(萬)"].mean()
         avg_price_row_pptx[u] = f"{t_avg:,.0f}萬" if pd.notna(t_avg) else "-"
@@ -3633,7 +3868,7 @@ with tab1:
     with row1_right:
         with st.container(border=True):
             st.markdown(
-                f"<span style='font-size:1.12rem;font-weight:800;color:{T['text']};'>{deal_mode}月度成交趨勢與單價走勢</span>  \n"
+                f"<span style='font-size:1.12rem;font-weight:800;color:{T['text']};'>每月成交趨勢與單價走勢</span>  \n"
                 f"<span style='font-size:0.84rem;color:{T['muted']};'>{first_ym} – {latest_ym} 交易筆數與單價走勢</span>",
                 unsafe_allow_html=True,
             )
@@ -3825,11 +4060,6 @@ with tab1:
                     st.warning("⚠️ 資料稽核提醒：\n- " + "\n- ".join(audit_issues))
                 else:
                     st.caption("✅ 三向對帳通過：無車位異常、無極端離群值、樓層與戶數無衝突。")
-                if abs_info.get("total_units"):
-                    st.info(
-                        f"📊 **去化率推估**：實登 {n_filtered} / 備查 {abs_info['total_units']} 戶"
-                        f"（去化率 **{abs_info['absorption_rate']}%**｜推估剩餘 **{abs_info['remaining_units']} 戶**）"
-                    )
 
                 st.markdown('<div class="spec-section-title">➢ 基本資料</div>', unsafe_allow_html=True)
                 st.markdown(
@@ -3854,14 +4084,19 @@ with tab1:
                     st.caption("尚未填寫個案特色，可於下方編輯或點擊一鍵補上基本資料。")
 
                 if st.button("一鍵補上基本資料", key=f"autofill_{norm_selected_case}", use_container_width=True):
-                    with st.spinner("透過 Gemini 查詢建照與 591 補齊基本資料中..."):
-                        spec_overrides, msgs = ensure_case_enriched_for_export(
-                            norm_selected_case, clean_case_query, district, spec_overrides, force=True,
-                            lic_no=lic_no, builder=lic_prop, base_loc=base_loc_val,
-                        )
-                        for m_txt in msgs:
-                            st.info(m_txt)
-                        st.rerun()
+                    if not client:
+                        st.session_state["last_autofill_msgs"] = ["⚠️ 沒有讀到 GEMINI_API_KEY，請檢查 Streamlit Secrets。"]
+                    else:
+                        with st.spinner("透過 Gemini 查詢建照與 591 補齊基本資料中..."):
+                            spec_overrides, msgs = ensure_case_enriched_for_export(
+                                norm_selected_case, clean_case_query, district, spec_overrides, force=True,
+                                lic_no=lic_no, builder=lic_prop, base_loc=base_loc_val,
+                            )
+                            st.session_state["last_autofill_msgs"] = msgs or ["⚠️ 查無可回填的公開欄位。"]
+                    st.rerun()
+
+                for m_txt in st.session_state.get("last_autofill_msgs", []):
+                    st.info(m_txt)
 
                 with st.expander("素材上傳（外觀透視圖 / 平面圖）＆編輯基本資料"):
                     up_persp = st.file_uploader(
@@ -3870,7 +4105,7 @@ with tab1:
                         key=f"up_p_{norm_selected_case}",
                     )
                     up_floor = st.file_uploader(
-                        "上傳標準層／各戶平面圖（上傳後 PPT 自動變為 4 頁，第 2 頁為平面圖）",
+                        "上傳標準層／各戶平面圖（上傳後 PPT 自動多一頁平面圖）",
                         type=["png", "jpg", "jpeg", "webp"],
                         key=f"up_f_{norm_selected_case}",
                     )
@@ -3933,6 +4168,7 @@ with tab1:
                         latest_roc_yr=latest_roc_yr,
                         case_df=case_df,
                         pacing_insights=pacing_insights,
+                        fp_info=fp_info,
                     )
                     st.download_button(
                         "📊 一鍵匯出 PPT",
