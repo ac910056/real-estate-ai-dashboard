@@ -9,7 +9,39 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from dateutil.relativedelta import relativedelta
+
+
+def round_half_up_1(val) -> float:
+    try:
+        return float(Decimal(str(float(val))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+    except Exception:
+        return 0.0
+
+
+def ping_bucket_label(net_ping_val) -> str:
+    p = round_half_up_1(net_ping_val)
+    p_int = int(Decimal(str(p)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    if p <= 20:
+        return "20坪以下"
+    if 21 <= p_int <= 30:
+        return "21-30坪"
+    if 31 <= p_int <= 40:
+        return "31-40坪"
+    if 41 <= p_int <= 50:
+        return "41-50坪"
+    if 51 <= p_int <= 60:
+        return "51-60坪"
+    if 61 <= p_int <= 70:
+        return "61-70坪"
+    return "71坪以上"
+
+
+PING_BUCKETS = [
+    "20坪以下", "21-30坪", "31-40坪", "41-50坪",
+    "51-60坪", "61-70坪", "71坪以上",
+]
 
 try:
     from zoneinfo import ZoneInfo
