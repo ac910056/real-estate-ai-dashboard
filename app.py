@@ -61,9 +61,9 @@ except ModuleNotFoundError:
     XL_CHART_TYPE = XL_LABEL_POSITION = XL_LEGEND_POSITION = None
     PPTX_AVAILABLE = False
 
-# --- 網頁設定（含專屬分頁圖示與預設展開側邊欄） ---
+# --- 網頁設定 ---
 st.set_page_config(
-    page_title="甲桂林廣告雙北實登｜業主報告版",
+    page_title="甲桂林報告用｜雙北實登",
     page_icon="🏛️",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -789,6 +789,10 @@ def format_ymd(raw_date_str):
         m = int(s[3:5])
         return f"{roc_y + 1911:04d}-{m:02d}-01"
     return ""
+
+
+def _clean_diag_ym(lbl_text: str) -> str:
+    return re.sub(r"\((\d{4}-\d{2})\d+-\d+", r"(\1", str(lbl_text))
 
 
 def calc_months_span(ym_series):
@@ -2970,7 +2974,7 @@ def build_styled_excel(
         ("平均單價（扣車位）", f"{case_df['扣車位單價'].mean():.2f} 萬/坪" if len(case_df) > 0 else "-"),
         ("車位均價", f"{park_series.mean():.1f} 萬" if len(park_series) > 0 else "-"),
         ("三向對帳結果", "；".join(audit_issues) if audit_issues else "通過（無異常）"),
-        ("資料來源", "內政部實價登錄 + 176351 預售建案備查 + 雙北建照/使照 + Supabase 閉環"),
+        ("資料來源", "內政部實價登錄 + Supabase 手動補齊 + 176351 預售建案備查 + 雙北建照/使照"),
     ]
     for idx, (k, v) in enumerate(audit_rows, start=1):
         ws3.cell(row=idx, column=1, value=k).font = Font(name="Microsoft JhengHei", size=10, bold=True)
@@ -3225,10 +3229,14 @@ def fetch_moi_opendata(existing_df=None):
         "ok": ok_list,
         "fail": fail_list,
     }
-    if ok_list:
-        st.info("成功下載期別：" + "、".join(ok_list))
-    if fail_list:
-        st.warning("未成功下載期別：" + "、".join(fail_list))
+    if ok_list or fail_list:
+        with st.container(border=True):
+            st.markdown("**📥 內政部期別下載狀態**")
+            for item in ok_list:
+                st.markdown(f"✅ {_clean_diag_ym(item)}")
+            for item in fail_list:
+                st.markdown(f"❌ {_clean_diag_ym(item)}")
+
     if not dfs:
         return existing_df if (existing_df is not None and not existing_df.empty) else pd.DataFrame()
     if existing_df is not None and not existing_df.empty:
@@ -3415,7 +3423,7 @@ def sync_df_to_supabase_transactions(df_src: pd.DataFrame, batch_size: int = 500
 
 
 @st.cache_data(ttl=300)
-def load_supabase_transactions(max_pages: int = 100) -> pd.DataFrame:
+def load_supabase_transactions(max_pages: int = 120) -> pd.DataFrame:
     if not SUPABASE_REST_URL or not SUPABASE_KEY:
         return pd.DataFrame()
     page_size, offset, all_rows = 1000, 0, []
@@ -3534,12 +3542,27 @@ def _parse_uploaded_lvr_file(uploaded_file) -> pd.DataFrame:
 
 
 def run_full_sync(current_roc):
-    with st.spinner("同步雙北預售＋成屋實登、176351 預售建案備查與建照使照中..."):
-        live = fetch_moi_opendata(existing_df=st.session_state.get("live_df"))
-        if not live.empty:
-            st.session_state["live_df"] = live
-            st.success(f"實登更新：共 {len(live)} 筆")
-            ok_tx, _cnt_tx, msg_tx = sync_df_to_supabase_transactions(live)
+    with st.spinner("同步雙北預售＋成屋實登（內政部＋Supabase 雙向合併）、176351 預售建案備查與使照中..."):
+        # 1. 先抓內政部最新開放資料
+        moi_live = fetch_moi_opendata(existing_df=st.session_state.get("live_df"))
+
+        # 2. 再拉 Supabase 全部既有資料（完整保留手動上傳過、內政部沒有的筆數）
+        load_supabase_transactions.clear()
+        sb_existing_df = load_supabase_transactions()
+
+        frames_to_merge = [d for d in (sb_existing_df, moi_live) if isinstance(d, pd.DataFrame) and not d.empty]
+        if frames_to_merge:
+            merged_live = _normalize_transactions_df(pd.concat(frames_to_merge, ignore_index=True))
+            st.session_state["live_df"] = merged_live
+            try:
+                merged_live.to_pickle(CACHE_FILE)
+            except Exception:
+                pass
+            st.success(
+                f"實登雙向合併完成：共 {len(merged_live):,} 筆"
+                f"（Supabase 原有 {len(sb_existing_df):,} 筆 ＋ 內政部 {len(moi_live):,} 筆，已去重並保留所有手動上傳資料）"
+            )
+            ok_tx, _cnt_tx, msg_tx = sync_df_to_supabase_transactions(merged_live)
             if ok_tx:
                 load_supabase_transactions.clear()
                 fp = get_supabase_tx_fingerprint()
@@ -3549,8 +3572,9 @@ def run_full_sync(current_roc):
             else:
                 st.warning(f"※ Supabase 實登寫入略過（{msg_tx}）")
         else:
-            st.warning("內政部伺服器未回傳有效資料。")
+            st.warning("內政部與 Supabase 皆未回傳有效資料。")
 
+        # 3. 176351 預售建案備查：抓不到時保留既有 Supabase／本機快取，不洗掉建照號碼
         backup_df, backup_msg = fetch_presale_backup_176351()
         if not backup_df.empty:
             st.session_state["presale_backup_df"] = backup_df
@@ -3562,7 +3586,12 @@ def run_full_sync(current_roc):
             else:
                 st.warning(f"※ Supabase 176351 寫入略過（{msg_b}）")
         else:
-            st.caption(f"※ 176351 預售建案備查暫未更新（{backup_msg}）")
+            sb_176351_fallback = load_supabase_176351_df()
+            if not sb_176351_fallback.empty:
+                st.session_state["presale_backup_df"] = sb_176351_fallback
+                st.info(f"ℹ️ 內政部 176351 暫無法下載（{backup_msg}），已保留 Supabase 備查 {len(sb_176351_fallback):,} 筆。")
+            else:
+                st.warning(f"⚠️ 176351 預售建案備查暫無法下載（{backup_msg}），目前亦無雲端備份。")
 
         ntpc_df = fetch_ntpc_licenses(existing_df=st.session_state.get("ntpc_lic_df"))
         if not ntpc_df.empty:
@@ -3761,7 +3790,7 @@ if "交易類型" not in df_raw.columns:
 h_left, h_mode, h_mid, h_right = st.columns([2.0, 1.0, 2.0, 1.1])
 with h_left:
     st.markdown(
-        '<div class="brand-banner"><div class="brand-title">甲桂林廣告雙北實登｜業主報告版</div>'
+        '<div class="brand-banner"><div class="brand-title">甲桂林報告用｜雙北實登</div>'
         '<div class="brand-sub">EXECUTIVE PROPERTY BI DASHBOARD</div></div>',
         unsafe_allow_html=True,
     )
