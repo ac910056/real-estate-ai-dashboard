@@ -9,7 +9,6 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, ROUND_HALF_UP
 from dateutil.relativedelta import relativedelta
 
 try:
@@ -27,35 +26,124 @@ def fmt_tw_from_ts(ts: float, fmt: str = "%Y-%m-%d %H:%M") -> str:
     return datetime.fromtimestamp(ts, tz=TW_TZ).strftime(fmt)
 
 
-def round_half_up_1(val) -> float:
-    try:
-        return float(Decimal(str(float(val))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
-    except Exception:
-        return 0.0
+import folium
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import requests
+import streamlit as st
+from google import genai
+from google.genai import types
+from openpyxl import Workbook
+from openpyxl.formatting.rule import DataBarRule
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+from streamlit_folium import st_folium
 
+try:
+    from PIL import Image as PILImage
+    PIL_AVAILABLE = True
+except ModuleNotFoundError:
+    PILImage = None
+    PIL_AVAILABLE = False
 
-def ping_bucket_label(net_ping_val) -> str:
-    p = round_half_up_1(net_ping_val)
-    p_int = int(Decimal(str(p)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-    if p <= 20:
-        return "20坪以下"
-    if 21 <= p_int <= 30:
-        return "21-30坪"
-    if 31 <= p_int <= 40:
-        return "31-40坪"
-    if 41 <= p_int <= 50:
-        return "41-50坪"
-    if 51 <= p_int <= 60:
-        return "51-60坪"
-    if 61 <= p_int <= 70:
-        return "61-70坪"
-    return "71坪以上"
+try:
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.dml.color import RGBColor
+    from pptx.enum.chart import XL_CHART_TYPE, XL_LABEL_POSITION, XL_LEGEND_POSITION
+    from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+    from pptx.oxml import parse_xml
+    from pptx.util import Inches, Pt
 
+    PPTX_AVAILABLE = True
+except ModuleNotFoundError:
+    Presentation = CategoryChartData = RGBColor = MSO_ANCHOR = PP_ALIGN = parse_xml = Inches = Pt = None
+    XL_CHART_TYPE = XL_LABEL_POSITION = XL_LEGEND_POSITION = None
+    PPTX_AVAILABLE = False
 
-PING_BUCKETS = [
-    "20坪以下", "21-30坪", "31-40坪", "41-50坪",
-    "51-60坪", "61-70坪", "71坪以上",
+# --- 網頁設定 ---
+st.set_page_config(
+    page_title="甲桂林報告用｜雙北實登",
+    page_icon="🏛️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+CACHE_FILE = "moi_dual_taipei_cache.pkl"
+SB_META_FILE = "sb_sync_meta.json"
+NTPC_LIC_CACHE = "ntpc_licenses_cache.pkl"
+TPE_LIC_CACHE = "tpe_licenses_cache.pkl"
+PRESALE_BACKUP_CACHE = "presale_backup_cache.pkl"
+LIC_MAP_FILE = "license_map.json"
+MANUAL_LIC_META_FILE = "manual_license_meta.json"
+GEO_CACHE_FILE = "geo_cache.json"
+SPEC_OVERRIDE_FILE = "case_spec_overrides.json"
+ALIAS_MAP_FILE = "case_alias_map.json"
+SNAPSHOT_FILE = "sync_snapshot.json"
+MEDIA_META_FILE = "case_media_meta.json"
+DEDUP_AUDIT_CSV = "sync_dedup_audit.csv"
+PREV_BATCHES_FILE = "synced_prev_batches.json"
+MOI_OPENDATA_PAGE_URL = "https://plvr.land.moi.gov.tw/Opendata"
+MEDIA_DIR = "case_media"
+os.makedirs(MEDIA_DIR, exist_ok=True)
+
+# --- 總體與房市指標（CPI / CCI / 戶量 / 租金 / 房貸利率） ---
+MACRO_CACHE_FILE = "app_macro_cache.json"
+MACRO_PAGES = [
+    "CPI（消費者物價指數）",
+    "CCI（消費者信心指數）",
+    "家戶人口／戶量變化",
+    "租金／租房指數",
+    "房貸利率／貸款負擔率",
 ]
+MACRO_DEFAULT_SERIES = {
+    "CPI（消費者物價指數）": [
+        {"期間": "2026-06", "數值": 1.95, "單位": "年增%"},
+        {"期間": "2026-07", "數值": 1.82, "單位": "年增%"},
+        {"期間": "2026-08", "數值": 2.01, "單位": "年增%"},
+        {"期間": "2026-09", "數值": 2.18, "單位": "年增%"},
+        {"期間": "2026-10", "數值": 2.35, "單位": "年增%"},
+        {"期間": "2026-11", "數值": 2.53, "單位": "年增%"},
+    ],
+    "CCI（消費者信心指數）": [
+        {"期間": "2026-05", "數值": 62.08, "單位": "點"},
+        {"期間": "2026-06", "數值": 65.05, "單位": "點"},
+        {"期間": "2026-07", "數值": 64.10, "單位": "點"},
+        {"期間": "2026-08", "數值": 65.01, "單位": "點"},
+        {"期間": "2026-09", "數值": 68.77, "單位": "點"},
+    ],
+    "家戶人口／戶量變化": [
+        {"期間": "114Q1", "數值": 2.51, "單位": "人/戶"},
+        {"期間": "114Q2", "數值": 2.50, "單位": "人/戶"},
+        {"期間": "114Q3", "數值": 2.49, "單位": "人/戶"},
+        {"期間": "114Q4", "數值": 2.48, "單位": "人/戶"},
+        {"期間": "115Q1", "數值": 2.47, "單位": "人/戶"},
+        {"期間": "115Q2", "數值": 2.46, "單位": "人/戶"},
+    ],
+    "租金／租房指數": [
+        {"期間": "2026-06", "數值": 108.4, "單位": "指數"},
+        {"期間": "2026-07", "數值": 108.9, "單位": "指數"},
+        {"期間": "2026-08", "數值": 109.3, "單位": "指數"},
+        {"期間": "2026-09", "數值": 109.7, "單位": "指數"},
+        {"期間": "2026-10", "數值": 110.0, "單位": "指數"},
+        {"期間": "2026-11", "數值": 110.3, "單位": "指數"},
+    ],
+    "房貸利率／貸款負擔率": [
+        {"期間": "2026-06", "數值": 2.31, "單位": "利率%"},
+        {"期間": "2026-07", "數值": 2.31, "單位": "利率%"},
+        {"期間": "2026-08", "數值": 2.31, "單位": "利率%"},
+        {"期間": "2026-09", "數值": 2.315, "單位": "利率%"},
+        {"期間": "2026-10", "數值": 2.312, "單位": "利率%"},
+    ],
+}
+MACRO_QUERIES = {
+    "CPI（消費者物價指數）": "台灣 消費者物價指數 CPI 年增率 主計總處",
+    "CCI（消費者信心指數）": "台灣 消費者信心指數 CCI 中央大學",
+    "家戶人口／戶量變化": "台灣 戶量 每戶人口數 內政部",
+    "租金／租房指數": "台灣 房租指數 租金 住宅價格指數 內政部",
+    "房貸利率／貸款負擔率": "五大銀行 房貸利率 央行 貸款負擔率 內政部",
+}
 
 AUTO_LOOKUP_COOLDOWN_SEC = 600
 MOI_176351_ZIP_URL = "https://plvr.land.moi.gov.tw/opendata/lvr_buildcasecsv.zip"
