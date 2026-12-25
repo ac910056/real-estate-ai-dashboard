@@ -28,6 +28,7 @@ def fmt_tw_from_ts(ts: float, fmt: str = "%Y-%m-%d %H:%M") -> str:
 
 import folium
 import pandas as pd
+import plotly.express as px
 import plotly.graph_objects as go
 import requests
 import streamlit as st
@@ -86,6 +87,63 @@ PREV_BATCHES_FILE = "synced_prev_batches.json"
 MOI_OPENDATA_PAGE_URL = "https://plvr.land.moi.gov.tw/Opendata"
 MEDIA_DIR = "case_media"
 os.makedirs(MEDIA_DIR, exist_ok=True)
+
+# --- 總體與房市指標（CPI / CCI / 戶量 / 租金 / 房貸利率） ---
+MACRO_CACHE_FILE = "app_macro_cache.json"
+MACRO_PAGES = [
+    "CPI（消費者物價指數）",
+    "CCI（消費者信心指數）",
+    "家戶人口／戶量變化",
+    "租金／租房指數",
+    "房貸利率／貸款負擔率",
+]
+MACRO_DEFAULT_SERIES = {
+    "CPI（消費者物價指數）": [
+        {"期間": "2026-06", "數值": 1.95, "單位": "年增%"},
+        {"期間": "2026-07", "數值": 1.82, "單位": "年增%"},
+        {"期間": "2026-08", "數值": 2.01, "單位": "年增%"},
+        {"期間": "2026-09", "數值": 2.18, "單位": "年增%"},
+        {"期間": "2026-10", "數值": 2.35, "單位": "年增%"},
+        {"期間": "2026-11", "數值": 2.53, "單位": "年增%"},
+    ],
+    "CCI（消費者信心指數）": [
+        {"期間": "2026-05", "數值": 62.08, "單位": "點"},
+        {"期間": "2026-06", "數值": 65.05, "單位": "點"},
+        {"期間": "2026-07", "數值": 64.10, "單位": "點"},
+        {"期間": "2026-08", "數值": 65.01, "單位": "點"},
+        {"期間": "2026-09", "數值": 68.77, "單位": "點"},
+    ],
+    "家戶人口／戶量變化": [
+        {"期間": "114Q1", "數值": 2.51, "單位": "人/戶"},
+        {"期間": "114Q2", "數值": 2.50, "單位": "人/戶"},
+        {"期間": "114Q3", "數值": 2.49, "單位": "人/戶"},
+        {"期間": "114Q4", "數值": 2.48, "單位": "人/戶"},
+        {"期間": "115Q1", "數值": 2.47, "單位": "人/戶"},
+        {"期間": "115Q2", "數值": 2.46, "單位": "人/戶"},
+    ],
+    "租金／租房指數": [
+        {"期間": "2026-06", "數值": 108.4, "單位": "指數"},
+        {"期間": "2026-07", "數值": 108.9, "單位": "指數"},
+        {"期間": "2026-08", "數值": 109.3, "單位": "指數"},
+        {"期間": "2026-09", "數值": 109.7, "單位": "指數"},
+        {"期間": "2026-10", "數值": 110.0, "單位": "指數"},
+        {"期間": "2026-11", "數值": 110.3, "單位": "指數"},
+    ],
+    "房貸利率／貸款負擔率": [
+        {"期間": "2026-06", "數值": 2.31, "單位": "利率%"},
+        {"期間": "2026-07", "數值": 2.31, "單位": "利率%"},
+        {"期間": "2026-08", "數值": 2.31, "單位": "利率%"},
+        {"期間": "2026-09", "數值": 2.315, "單位": "利率%"},
+        {"期間": "2026-10", "數值": 2.312, "單位": "利率%"},
+    ],
+}
+MACRO_QUERIES = {
+    "CPI（消費者物價指數）": "台灣 消費者物價指數 CPI 年增率 主計總處",
+    "CCI（消費者信心指數）": "台灣 消費者信心指數 CCI 中央大學",
+    "家戶人口／戶量變化": "台灣 戶量 每戶人口數 內政部",
+    "租金／租房指數": "台灣 房租指數 租金 住宅價格指數 內政部",
+    "房貸利率／貸款負擔率": "五大銀行 房貸利率 央行 貸款負擔率 內政部",
+}
 
 AUTO_LOOKUP_COOLDOWN_SEC = 600
 MOI_176351_ZIP_URL = "https://plvr.land.moi.gov.tw/opendata/lvr_buildcasecsv.zip"
@@ -362,6 +420,160 @@ def load_supabase_projects_map() -> dict:
         return out
     except Exception:
         return out
+
+
+# --- 總體指標快取與抓取函式 ---
+def _macro_load_cache() -> dict:
+    if os.path.exists(MACRO_CACHE_FILE):
+        try:
+            with open(MACRO_CACHE_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
+
+
+def _macro_save_cache(payload: dict) -> None:
+    try:
+        with open(MACRO_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+@st.cache_data(ttl=1800)
+def _macro_fetch_rss(query: str, limit: int = 8) -> list:
+    url = (
+        f"https://news.google.com/rss/search?q={urllib.parse.quote(query)}"
+        "&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+    )
+    try:
+        resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
+        resp.raise_for_status()
+        root = ET.fromstring(resp.content)
+        rows = []
+        for item in root.findall("./channel/item")[:limit]:
+            title = html.unescape((item.findtext("title") or "").strip())
+            link = (item.findtext("link") or "").strip()
+            pub = (item.findtext("pubDate") or "")[:16]
+            src = html.unescape((item.findtext("source") or "Google 新聞").strip())
+            if title and link.startswith("http"):
+                rows.append({"title": title, "link": link, "pub": pub, "source": src})
+        return rows
+    except Exception:
+        return []
+
+
+def _macro_extract_value(page_name: str, headlines: list):
+    joined = " | ".join(h["title"] for h in headlines)
+    patterns = {
+        "CPI（消費者物價指數）": r"(?:CPI|年增)[^\d]{0,8}(\d+\.\d+)\s*%",
+        "CCI（消費者信心指數）": r"(?:CCI|總指數)[^\d]{0,8}(\d+\.\d+)\s*點?",
+        "家戶人口／戶量變化": r"(?:戶量|每戶)[^\d]{0,8}(\d+\.\d+)\s*人",
+        "租金／租房指數": r"(?:租金|房租)[^\d]{0,8}(\d+\.\d+)\s*%?",
+        "房貸利率／貸款負擔率": r"(?:利率|負擔率)[^\d]{0,8}(\d+\.\d+)\s*%",
+    }
+    pat = patterns.get(page_name)
+    if not pat:
+        return None
+    m = re.search(pat, joined, flags=re.I)
+    if m:
+        try:
+            return float(m.group(1))
+        except Exception:
+            return None
+    return None
+
+
+def _macro_refresh_all(cache: dict) -> dict:
+    series_map = cache.get("series") or {k: list(v) for k, v in MACRO_DEFAULT_SERIES.items()}
+    news_map = cache.get("news") or {}
+    stamp = now_tw().strftime("%Y-%m-%d %H:%M")
+
+    for page in MACRO_PAGES:
+        items = _macro_fetch_rss(MACRO_QUERIES[page], limit=8)
+        if items:
+            news_map[page] = items
+        val = _macro_extract_value(page, items)
+        if val is not None:
+            ym = now_tw().strftime("%Y-%m")
+            cur = list(series_map.get(page) or MACRO_DEFAULT_SERIES[page])
+            unit = MACRO_DEFAULT_SERIES[page][-1]["單位"]
+            if cur and cur[-1]["期間"] == ym:
+                cur[-1]["數值"] = val
+            else:
+                cur.append({"期間": ym, "數值": val, "單位": unit})
+            series_map[page] = cur[-12:]
+
+    updated = {"updated_at": stamp, "series": series_map, "news": news_map}
+    _macro_save_cache(updated)
+    return updated
+
+
+def render_macro_tab():
+    cache = _macro_load_cache()
+    if not cache.get("series"):
+        cache = _macro_refresh_all(cache)
+
+    top_l, top_r = st.columns([3.2, 1.0])
+    with top_l:
+        st.markdown("#### 📊 總體與房市指標（每項獨立一頁）")
+        st.caption(f"最近自動更新：{cache.get('updated_at', '尚未更新')}（台灣時間）｜快取檔：{MACRO_CACHE_FILE}")
+    with top_r:
+        if st.button("🔄 立即自動抓最新資料", key="macro_btn_refresh_all", use_container_width=True):
+            _macro_fetch_rss.clear()
+            cache = _macro_refresh_all(cache)
+            st.rerun()
+
+    selected_page = st.radio(
+        "選擇單一指標頁",
+        MACRO_PAGES,
+        horizontal=True,
+        key="macro_single_page_radio",
+    )
+
+    rows = cache["series"].get(selected_page) or MACRO_DEFAULT_SERIES[selected_page]
+    df_m = pd.DataFrame(rows)
+
+    latest = df_m["數值"].iloc[-1]
+    prev = df_m["數值"].iloc[-2] if len(df_m) >= 2 else latest
+    unit = df_m["單位"].iloc[-1] if "單位" in df_m.columns else ""
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("最新數值", f"{latest} {unit}", f"{float(latest) - float(prev):+g}")
+    c2.metric("統計期數", f"{len(df_m)} 期")
+    c3.metric("最新期間", str(df_m["期間"].iloc[-1]))
+
+    fig_m = px.line(df_m, x="期間", y="數值", markers=True, title=f"{selected_page} 走勢")
+    fig_m.update_layout(height=340, margin=dict(l=20, r=20, t=45, b=20))
+    st.plotly_chart(fig_m, use_container_width=True, key=f"macro_chart_{selected_page}")
+
+    with st.expander("📋 數值明細與手動補登", expanded=False):
+        edited = st.data_editor(
+            df_m,
+            use_container_width=True,
+            hide_index=True,
+            num_rows="dynamic",
+            key=f"macro_editor_{selected_page}",
+        )
+        if st.button("💾 儲存此頁數值", key=f"macro_save_{selected_page}"):
+            cache["series"][selected_page] = edited.to_dict("records")
+            cache["updated_at"] = now_tw().strftime("%Y-%m-%d %H:%M")
+            _macro_save_cache(cache)
+            st.success("已儲存！")
+            st.rerun()
+
+    st.markdown("##### 📰 自動抓取的最新相關動態")
+    news_items = cache.get("news", {}).get(selected_page) or _macro_fetch_rss(MACRO_QUERIES[selected_page], limit=8)
+    if news_items:
+        for n in news_items:
+            st.markdown(
+                f'<div class="news-card"><a class="news-title" href="{n["link"]}" target="_blank">'
+                f'{n["title"]}</a><div class="news-meta">{n["source"]} · {n["pub"]}</div></div>',
+                unsafe_allow_html=True,
+            )
+    else:
+        st.caption("目前無法連上 RSS，保留快取數值。")
 
 
 # --- 2 種簡報版型主題：原版白底極簡 + 精品雜誌刊物風 ---
@@ -4186,7 +4398,13 @@ if not is_area_view and n_filtered > 0:
         grid[u] = col_vals
     matrix_export_df = pd.DataFrame(grid, index=[f"{f}F" for f in range(max_f_val, 0, -1)])
 
-tab1, tab_matrix, tab2, tab3 = st.tabs(["戰情總覽", "銷控表與銷售分析", "交易明細", "新聞動態"])
+tab1, tab_matrix, tab2, tab3, tab_macro = st.tabs([
+    "戰情總覽",
+    "銷控表與銷售分析",
+    "交易明細",
+    "新聞動態",
+    "總體與房市指標",
+])
 
 
 def _jump_to_case(opt_label: str):
@@ -4788,3 +5006,7 @@ with tab3:
             f"[https://news.google.com/search?q=](https://news.google.com/search?q=){urllib.parse.quote(search_target)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant",
             use_container_width=True,
         )
+
+# === TAB 5：總體與房市指標（CPI / CCI / 戶量 / 租金 / 房貸利率） ===
+with tab_macro:
+    render_macro_tab()
