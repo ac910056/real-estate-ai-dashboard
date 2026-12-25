@@ -1411,7 +1411,6 @@ def export_3slide_pptx(
         f_body = row_font_cap
         pad_tb = 0.0 if n_rows >= 18 else 0.006
 
-        # 精準鎖定欄寬，確保總寬度不超出投影片頁面
         floor_w = int(Inches(0.68 if n_cols <= 14 else 0.54))
         unit_w = max(int((int(tbl_w) - floor_w) / max(len(unit_cols), 1)), int(Inches(0.18)))
         exact_tbl_w = floor_w + unit_w * len(unit_cols)
@@ -2225,7 +2224,7 @@ def _geocode_arcgis_tw(query):
 
 
 def geocode_address(addr, dist, geo_map, fallback_case_name=""):
-    """優先使用地號／門牌定位，並寫入本機 geo_cache.json。"""
+    """優先使用 176351 地號／實登門牌定位，並寫入本機 geo_cache.json。"""
     norm_case = normalize_case_name(fallback_case_name)
     manual_key = f"MANUAL::{norm_case}".strip()
     if fallback_case_name and manual_key in geo_map:
@@ -2367,14 +2366,23 @@ def sync_176351_df_to_supabase(backup_df: pd.DataFrame, batch_size: int = 300):
                         return vs
         return ""
 
+    total_raw = len(backup_df)
+    valid_name_cnt = 0
+    empty_key_parts = 0
     records_by_key = {}
+
     for _, r in backup_df.iterrows():
         case_name = str(r.get(name_col, "") or "").strip()
         if not case_name or case_name.lower() == "nan":
             continue
+        valid_name_cnt += 1
+
         city = _pick_val(r, "縣市", "直轄市").replace("臺", "台")
         dist = _pick_val(r, "鄉鎮市區", "行政區")
         land_no = _pick_val(r, "坐落基地", "基地坐落", "座落基地", "地號")
+        if not city or not dist or not land_no:
+            empty_key_parts += 1
+
         ck = _build_176351_case_key(city, dist, case_name, land_no)
         records_by_key[ck] = {
             "case_key": ck,
@@ -2396,6 +2404,10 @@ def sync_176351_df_to_supabase(backup_df: pd.DataFrame, batch_size: int = 300):
         }
 
     records = list(records_by_key.values())
+    st.caption(
+        f"🔎 176351 流失追蹤：原始 {total_raw:,} 筆 → 有案名 {valid_name_cnt:,} 筆"
+        f"（缺縣市/區/地號 {empty_key_parts:,} 筆）→ case_key 去重後 {len(records):,} 筆"
+    )
     if not records:
         return False, 0, "沒有可同步的 176351 資料"
 
@@ -4083,7 +4095,8 @@ _sales_rate_str = f"，銷售率{abs_info['absorption_rate']:.1f}%" if abs_info.
 lic_launch = ov.get("推案時間") or (f"{_launch_base}{_sales_rate_str}" if _launch_base != "待補齊" else "待補齊")
 lic_ratio = ov.get("公設比") or spec.get("實測公設比", "待補齊")
 
-base_loc_val = ov.get("基地位置") or backup_spec.get("基地位置") or spec.get("基地位置", "待補齊")
+# 基本資料「基地位置」優先對應實價登錄的門牌（spec.get("基地位置")），地號保留給地圖定位用
+base_loc_val = ov.get("基地位置") or spec.get("基地位置") or backup_spec.get("基地位置") or "待補齊"
 if base_loc_val == "待補齊" and sb_land_no:
     base_loc_val = sb_land_no
 
