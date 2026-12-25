@@ -258,6 +258,24 @@ def sb_insert_row(table: str, row: dict) -> bool:
         return False
 
 
+def trigger_supabase_dedup():
+    """呼叫 Supabase RPC dedup_lvr_transactions() 清理重複 dedup_key。"""
+    write_key = SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY
+    if not SUPABASE_REST_URL or not write_key:
+        return None
+    try:
+        resp = requests.post(
+            f"{SUPABASE_REST_URL}/rpc/dedup_lvr_transactions",
+            headers=_sb_write_headers(),
+            timeout=30,
+        )
+        if resp.status_code == 200:
+            return resp.json()
+    except Exception:
+        pass
+    return None
+
+
 def sb_upload_media_bytes(case_key: str, slot: str, data_bytes: bytes, ext: str, mime: str):
     if not SUPABASE_PROJECT_URL or not SUPABASE_KEY or not data_bytes:
         return None
@@ -2311,17 +2329,12 @@ def fetch_presale_backup_176351():
             return pd.DataFrame(), "ZIP 內無可解析 CSV"
         merged = pd.concat(frames, ignore_index=True)
 
-        # 176351 僅保留台北市與新北市
-        city_cols = [c for c in merged.columns if any(k in str(c) for k in ("縣市", "直轄市", "市"))]
-        if city_cols:
-            cc = city_cols[0]
-            merged = merged[merged[cc].astype(str).str.contains("臺北|台北|新北", na=False)].copy()
-
+        # 不再硬鎖雙北縣市欄，保留完整備查資料避免因欄名差異變成 0 筆
         try:
             merged.to_pickle(PRESALE_BACKUP_CACHE)
         except Exception:
             pass
-        return merged, f"OK ({len(csv_names)} 檔, 雙北 {len(merged)} 筆)"
+        return merged, f"OK ({len(csv_names)} 檔, 共 {len(merged)} 筆)"
     except Exception as e:
         return pd.DataFrame(), f"{type(e).__name__}: {str(e)[:50]}"
 
@@ -2332,7 +2345,7 @@ def _build_176351_case_key(city, district, case_name, land_no=""):
 
 
 def sync_176351_df_to_supabase(backup_df: pd.DataFrame, batch_size: int = 300):
-    """分批 upsert 雙北 176351 預售建案備查資料至 Supabase presale_backup_176351。"""
+    """分批 upsert 176351 預售建案備查資料至 Supabase presale_backup_176351。"""
     write_key = SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY
     if backup_df is None or backup_df.empty or not SUPABASE_REST_URL or not write_key:
         return False, 0, "缺少資料或 Supabase 寫入金鑰"
@@ -2384,7 +2397,7 @@ def sync_176351_df_to_supabase(backup_df: pd.DataFrame, batch_size: int = 300):
 
     records = list(records_by_key.values())
     if not records:
-        return False, 0, "沒有可同步的雙北 176351 資料"
+        return False, 0, "沒有可同步的 176351 資料"
 
     pushed = 0
     url = f"{SUPABASE_REST_URL}/presale_backup_176351?on_conflict=case_key"
@@ -3564,17 +3577,19 @@ def run_full_sync(current_roc):
             )
             ok_tx, _cnt_tx, msg_tx = sync_df_to_supabase_transactions(merged_live)
             if ok_tx:
+                removed = trigger_supabase_dedup()
                 load_supabase_transactions.clear()
                 fp = get_supabase_tx_fingerprint()
                 if fp is not None:
                     save_json_cache(SB_META_FILE, fp)
-                st.success(f"🗄️ Supabase 實登同步：{msg_tx}")
+                dedup_note = f"（RPC 自動去重移除 {removed} 筆）" if removed is not None else ""
+                st.success(f"🗄️ Supabase 實登同步：{msg_tx}{dedup_note}")
             else:
                 st.warning(f"※ Supabase 實登寫入略過（{msg_tx}）")
         else:
             st.warning("內政部與 Supabase 皆未回傳有效資料。")
 
-        # 3. 176351 預售建案備查：抓不到時保留既有 Supabase／本機快取，不洗掉建照號碼
+        # 3. 176351 預售建案備查：不硬鎖雙北，抓不到時保留既有 Supabase／本機快取
         backup_df, backup_msg = fetch_presale_backup_176351()
         if not backup_df.empty:
             st.session_state["presale_backup_df"] = backup_df
@@ -3744,6 +3759,7 @@ with st.sidebar:
                     up_df = _parse_uploaded_lvr_file(manual_lvr_file)
                     ok, cnt, msg = sync_df_to_supabase_transactions(up_df)
                     if ok:
+                        trigger_supabase_dedup()
                         load_supabase_transactions.clear()
                         sb_tx_df = load_supabase_transactions()
                         base_df = st.session_state.get("live_df", pd.DataFrame())
@@ -4369,7 +4385,7 @@ with tab1:
                 ).add_to(m)
             folium.LayerControl().add_to(m)
             st_folium(m, width=None, height=440, key=f"area_map_{deal_mode}", returned_objects=[])
-            st.caption(f"已定位 {len(markers_data)} / {min(len(proj_stats), 60)} 個標的（優先以 176351 雙北地號／門牌定位，快取於 geo_cache.json）。")
+            st.caption(f"已定位 {len(markers_data)} / {min(len(proj_stats), 60)} 個標的（優先以 176351 地號／門牌定位，快取於 geo_cache.json）。")
 
             with st.expander("⚔️ 多案競品 PK 矩陣（一次勾選 2～6 案並排比較）", expanded=True):
                 pk_candidates = sorted(df["建案名稱"].dropna().unique().tolist())
