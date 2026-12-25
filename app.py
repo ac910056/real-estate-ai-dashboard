@@ -54,6 +54,7 @@ st.set_page_config(
 )
 
 CACHE_FILE = "moi_dual_taipei_cache.pkl"
+SB_META_FILE = "sb_sync_meta.json"
 NTPC_LIC_CACHE = "ntpc_licenses_cache.pkl"
 TPE_LIC_CACHE = "tpe_licenses_cache.pkl"
 PRESALE_BACKUP_CACHE = "presale_backup_cache.pkl"
@@ -1038,19 +1039,29 @@ def _style_cell(
         _set_cell_bg(cell, bg)
 
 
-def _set_cell_borders(cell, top=None, bottom=None, left=None, right=None):
+def _set_cell_borders(
+    cell,
+    top=None,
+    bottom=None,
+    left=None,
+    right=None,
+    top_w=6350,
+    bottom_w=6350,
+    left_w=6350,
+    right_w=6350,
+):
     tcPr = cell._tc.get_or_add_tcPr()
     for tag in ("lnL", "lnR", "lnT", "lnB"):
         existing = tcPr.find(f"{{http://schemas.openxmlformats.org/drawingml/2006/main}}{tag}")
         if existing is not None:
             tcPr.remove(existing)
 
-    def _ln(tag, hex_c):
+    def _ln(tag, hex_c, width_emu):
         if hex_c:
             c = _sanitize_hex(hex_c, "CBD5E1")
             xml = (
                 f'<a:{tag} xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
-                f'w="6350" cap="flat" cmpd="sng">'
+                f'w="{int(width_emu)}" cap="flat" cmpd="sng">'
                 f'<a:solidFill><a:srgbClr val="{c}"/></a:solidFill>'
                 f"</a:{tag}>"
             )
@@ -1062,8 +1073,13 @@ def _set_cell_borders(cell, top=None, bottom=None, left=None, right=None):
             )
         return parse_xml(xml)
 
-    for tag, col in [("lnL", left), ("lnR", right), ("lnT", top), ("lnB", bottom)]:
-        tcPr.append(_ln(tag, col))
+    for tag, col, w in [
+        ("lnL", left, left_w),
+        ("lnR", right, right_w),
+        ("lnT", top, top_w),
+        ("lnB", bottom, bottom_w),
+    ]:
+        tcPr.append(_ln(tag, col, w))
 
 
 def _add_rect_bar(slide, left, top, width, height, fill_hex, line_hex=None):
@@ -1167,7 +1183,7 @@ def export_3slide_pptx(
 
         _add_rect_bar(slide, Inches(0.50), Inches(0.78), Inches(12.33), Inches(0.014), "E2E8F0")
 
-    # === 第 1 頁：專案基本資料（移除左下小地圖，透視圖向下延伸填滿） ===
+    # === 第 1 頁：專案基本資料 ===
     s1 = prs.slides.add_slide(blank)
     add_header(s1, case_name, "PROJECT OVERVIEW")
 
@@ -1300,7 +1316,7 @@ def export_3slide_pptx(
             fp_box_h - Inches(0.20),
         )
 
-    # === 銷控矩陣頁 ===
+    # === 銷控矩陣頁（防超出頁面＋AB棟分棟粗線） ===
     s2 = prs.slides.add_slide(blank)
     add_header(s2, case_name, "SALES MATRIX")
 
@@ -1338,6 +1354,7 @@ def export_3slide_pptx(
     if matrix_df is not None and not matrix_df.empty:
         disp_matrix = matrix_df.copy()
         unit_cols = list(disp_matrix.columns)
+        bldg_groups_pptx = [get_building_group(u) for u in unit_cols]
         n_cols = len(unit_cols) + 1
         has_area = bool(unit_area_row)
         has_avg_p = bool(avg_price_row)
@@ -1356,54 +1373,77 @@ def export_3slide_pptx(
         f_body = row_font_cap
         pad_tb = 0.0 if n_rows >= 18 else 0.006
 
-        tbl = s2.shapes.add_table(n_rows, n_cols, tbl_left, tbl_top, tbl_w, actual_tbl_h).table
-        floor_w = Inches(0.72)
-        unit_w = max(int((tbl_w - floor_w) / max(len(unit_cols), 1)), int(Inches(0.22)))
+        # 精準鎖定欄寬，確保總寬度不超出投影片頁面
+        floor_w = int(Inches(0.68 if n_cols <= 14 else 0.54))
+        unit_w = max(int((int(tbl_w) - floor_w) / max(len(unit_cols), 1)), int(Inches(0.18)))
+        exact_tbl_w = floor_w + unit_w * len(unit_cols)
+
+        tbl_shape = s2.shapes.add_table(n_rows, n_cols, tbl_left, tbl_top, exact_tbl_w, actual_tbl_h)
+        tbl = tbl_shape.table
         tbl.columns[0].width = floor_w
         for ci in range(1, n_cols):
             tbl.columns[ci].width = unit_w
         for ri in range(n_rows):
             _force_row_height_xml(tbl.rows[ri], row_h_2)
 
-        _style_cell(tbl.cell(0, 0), "樓層＼戶別", size=f_hdr, bold=True, color="0F172A", bg="F4F5F7", pad_lr=0.01, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
-        _set_cell_borders(tbl.cell(0, 0), top="CBD5E1", bottom="CBD5E1", left="CBD5E1", right="CBD5E1")
+        def _bldg_border_args(ci_idx):
+            u_idx = ci_idx - 1
+            is_sep = u_idx > 0 and bldg_groups_pptx[u_idx] != bldg_groups_pptx[u_idx - 1]
+            return ("334155" if is_sep else "E2E8F0"), (19050 if is_sep else 6350)
+
+        _style_cell(tbl.cell(0, 0), "樓層＼戶別", size=f_hdr, bold=True, color="0F172A", bg="F4F5F7", pad_lr=0.006, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
+        _set_cell_borders(tbl.cell(0, 0), top="334155", bottom="334155", left="334155", right="334155", top_w=12700, bottom_w=12700, left_w=12700, right_w=19050)
         for ci, u in enumerate(unit_cols, start=1):
+            lc, lw = _bldg_border_args(ci)
+            rc = "334155" if ci == len(unit_cols) else "E2E8F0"
+            rw = 12700 if ci == len(unit_cols) else 6350
             c = tbl.cell(0, ci)
-            _style_cell(c, str(u), size=f_hdr, bold=True, color="0F172A", bg="F4F5F7", pad_lr=0.01, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
-            _set_cell_borders(c, top="CBD5E1", bottom="CBD5E1", left="E2E8F0", right="E2E8F0")
+            _style_cell(c, str(u), size=f_hdr, bold=True, color="0F172A", bg="F4F5F7", pad_lr=0.006, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
+            _set_cell_borders(c, top="334155", bottom="334155", left=lc, right=rc, top_w=12700, bottom_w=12700, left_w=lw, right_w=rw)
 
         cur_r = 1
         if has_area:
-            _style_cell(tbl.cell(cur_r, 0), "平均建坪", size=f_body, bold=True, color="475569", bg="F8FAFC", pad_lr=0.01, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
-            _set_cell_borders(tbl.cell(cur_r, 0), top="E2E8F0", bottom="E2E8F0", left="CBD5E1", right="CBD5E1")
+            _style_cell(tbl.cell(cur_r, 0), "平均建坪", size=f_body, bold=True, color="475569", bg="F8FAFC", pad_lr=0.006, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
+            _set_cell_borders(tbl.cell(cur_r, 0), top="E2E8F0", bottom="E2E8F0", left="334155", right="334155", left_w=12700, right_w=19050)
             for ci, u in enumerate(unit_cols, start=1):
+                lc, lw = _bldg_border_args(ci)
+                rc = "334155" if ci == len(unit_cols) else "E2E8F0"
+                rw = 12700 if ci == len(unit_cols) else 6350
                 c = tbl.cell(cur_r, ci)
-                _style_cell(c, str(unit_area_row.get(u, "-")), size=f_body, color="64748B", bg="FFFFFF", pad_lr=0.008, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
-                _set_cell_borders(c, top="E2E8F0", bottom="E2E8F0", left="E2E8F0", right="E2E8F0")
+                _style_cell(c, str(unit_area_row.get(u, "-")), size=f_body, color="64748B", bg="FFFFFF", pad_lr=0.005, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
+                _set_cell_borders(c, top="E2E8F0", bottom="E2E8F0", left=lc, right=rc, left_w=lw, right_w=rw)
             cur_r += 1
 
         if has_avg_p:
-            _style_cell(tbl.cell(cur_r, 0), "平均總價", size=f_body, bold=True, color="334155", bg="F4F5F7", pad_lr=0.01, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
-            _set_cell_borders(tbl.cell(cur_r, 0), top="E2E8F0", bottom="CBD5E1", left="CBD5E1", right="CBD5E1")
+            _style_cell(tbl.cell(cur_r, 0), "平均總價", size=f_body, bold=True, color="334155", bg="F4F5F7", pad_lr=0.006, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
+            _set_cell_borders(tbl.cell(cur_r, 0), top="E2E8F0", bottom="334155", left="334155", right="334155", bottom_w=12700, left_w=12700, right_w=19050)
             for ci, u in enumerate(unit_cols, start=1):
+                lc, lw = _bldg_border_args(ci)
+                rc = "334155" if ci == len(unit_cols) else "E2E8F0"
+                rw = 12700 if ci == len(unit_cols) else 6350
                 c = tbl.cell(cur_r, ci)
-                _style_cell(c, str(avg_price_row.get(u, "-")), size=max(f_body - 0.2, 4.0), color="475569", bg="FAFBFD", pad_lr=0.005, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
-                _set_cell_borders(c, top="E2E8F0", bottom="CBD5E1", left="E2E8F0", right="E2E8F0")
+                _style_cell(c, str(avg_price_row.get(u, "-")), size=max(f_body - 0.2, 4.0), color="475569", bg="FAFBFD", pad_lr=0.004, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
+                _set_cell_borders(c, top="E2E8F0", bottom="334155", left=lc, right=rc, bottom_w=12700, left_w=lw, right_w=rw)
             cur_r += 1
 
         for r_idx, (idx_val, row_vals) in enumerate(disp_matrix.iterrows()):
             zebra_bg = "FFFFFF" if r_idx % 2 == 0 else "FCFCFD"
-            bot_c = "CBD5E1" if r_idx == len(disp_matrix) - 1 else "E2E8F0"
+            is_last_r = r_idx == len(disp_matrix) - 1
+            bot_c = "334155" if is_last_r else "E2E8F0"
+            bot_w = 12700 if is_last_r else 6350
             cf = tbl.cell(cur_r, 0)
-            _style_cell(cf, str(idx_val), size=f_body, bold=True, color="1E293B", bg="F8FAFC", pad_lr=0.01, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
-            _set_cell_borders(cf, top="E2E8F0", bottom=bot_c, left="CBD5E1", right="CBD5E1")
+            _style_cell(cf, str(idx_val), size=f_body, bold=True, color="1E293B", bg="F8FAFC", pad_lr=0.006, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
+            _set_cell_borders(cf, top="E2E8F0", bottom=bot_c, left="334155", right="334155", bottom_w=bot_w, left_w=12700, right_w=19050)
             for ci, v in enumerate(row_vals, start=1):
+                lc, lw = _bldg_border_args(ci)
+                rc = "334155" if ci == len(unit_cols) else "E2E8F0"
+                rw = 12700 if ci == len(unit_cols) else 6350
                 raw = "" if pd.isna(v) else str(v)
                 is_new = raw.startswith("115*") or raw.startswith("2026*")
                 clean_txt = raw.replace("115*", "").replace("2026*", "")
                 cc = tbl.cell(cur_r, ci)
-                _style_cell(cc, clean_txt, size=f_body, bold=bool(is_new and clean_txt), color="B91C1C" if is_new else "1E293B", bg=zebra_bg, pad_lr=0.004, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
-                _set_cell_borders(cc, top="E2E8F0", bottom=bot_c, left="E2E8F0", right="E2E8F0")
+                _style_cell(cc, clean_txt, size=f_body, bold=bool(is_new and clean_txt), color="B91C1C" if is_new else "1E293B", bg=zebra_bg, pad_lr=0.003, pad_tb=pad_tb, line_spacing=1.0, min_pt=4.0)
+                _set_cell_borders(cc, top="E2E8F0", bottom=bot_c, left=lc, right=rc, bottom_w=bot_w, left_w=lw, right_w=rw)
             cur_r += 1
 
         if fp_info:
@@ -1527,8 +1567,7 @@ def export_3slide_pptx(
             max_c = max(int(monthly_df["交易筆數"].max()), 5)
             val_axis.minimum_scale = 0
             val_axis.maximum_scale = float(int(max_c * 1.28) + 1)
-            val_axis.has_major_gridlines = True
-            val_axis.major_gridlines.format.line.color.rgb = RGBColor(0xE2, 0xE8, 0xF0)
+            val_axis.has_major_gridlines = False
             val_axis.tick_labels.font.name = FONT_CN
             val_axis.tick_labels.font.size = Pt(9.0)
             val_axis.tick_labels.font.color.rgb = RGBColor(0x25, 0x63, 0xEB)
@@ -3254,6 +3293,78 @@ def load_supabase_transactions(max_pages: int = 100) -> pd.DataFrame:
     return _normalize_transactions_df(pd.DataFrame(all_rows)) if all_rows else pd.DataFrame()
 
 
+def get_supabase_tx_fingerprint():
+    """極輕量查詢：只拿總筆數與最新一筆 id，不拉整包資料。"""
+    if not SUPABASE_REST_URL or not SUPABASE_KEY:
+        return None
+    try:
+        headers = _sb_headers("count=exact")
+        headers["Range-Unit"] = "items"
+        headers["Range"] = "0-0"
+        resp = requests.get(
+            f"{SUPABASE_REST_URL}/lvr_transactions",
+            params={"select": "id", "order": "id.desc", "limit": "1"},
+            headers=headers,
+            timeout=6,
+        )
+        if resp.status_code not in (200, 206):
+            return None
+        content_range = resp.headers.get("Content-Range", "")
+        total = (
+            int(content_range.split("/")[-1])
+            if "/" in content_range and content_range.split("/")[-1].isdigit()
+            else -1
+        )
+        rows = resp.json() or []
+        max_id = int(rows[0]["id"]) if rows and rows[0].get("id") is not None else 0
+        return {"count": total, "max_id": max_id}
+    except Exception:
+        return None
+
+
+def smart_load_live_df(force_check: bool = False):
+    """每次開啟網站只比對一次 Supabase 總筆數與最大 id；沒新增就直接吃本機快取。"""
+    if (
+        not force_check
+        and st.session_state.get("sb_checked_this_session")
+        and isinstance(st.session_state.get("live_df"), pd.DataFrame)
+        and not st.session_state["live_df"].empty
+    ):
+        return st.session_state["live_df"], "session_hit"
+
+    local_df = st.session_state.get("live_df", pd.DataFrame())
+    if (local_df is None or local_df.empty) and os.path.exists(CACHE_FILE):
+        try:
+            local_df = pd.read_pickle(CACHE_FILE)
+        except Exception:
+            local_df = pd.DataFrame()
+
+    local_meta = load_json_cache(SB_META_FILE)
+    remote_fp = get_supabase_tx_fingerprint()
+    st.session_state["sb_checked_this_session"] = True
+
+    if (remote_fp is None or remote_fp == local_meta) and not local_df.empty:
+        st.session_state["live_df"] = local_df
+        return local_df, "local_hit"
+
+    sb_df = load_supabase_transactions()
+    if not sb_df.empty:
+        merged = _normalize_transactions_df(pd.concat([local_df, sb_df], ignore_index=True))
+        if not merged.empty:
+            st.session_state["live_df"] = merged
+            try:
+                merged.to_pickle(CACHE_FILE)
+            except Exception:
+                pass
+            if remote_fp is not None:
+                save_json_cache(SB_META_FILE, remote_fp)
+            return merged, "supabase_updated"
+
+    if not local_df.empty:
+        st.session_state["live_df"] = local_df
+    return local_df, "local_fallback"
+
+
 def _parse_uploaded_lvr_file(uploaded_file) -> pd.DataFrame:
     name, raw_bytes = uploaded_file.name.lower(), uploaded_file.getvalue()
     if name.endswith(".zip"):
@@ -3280,6 +3391,9 @@ def run_full_sync(current_roc):
             ok_tx, _cnt_tx, msg_tx = sync_df_to_supabase_transactions(live)
             if ok_tx:
                 load_supabase_transactions.clear()
+                fp = get_supabase_tx_fingerprint()
+                if fp is not None:
+                    save_json_cache(SB_META_FILE, fp)
                 st.success(f"🗄️ Supabase 同步：{msg_tx}")
             else:
                 st.warning(f"※ Supabase 實登寫入略過（{msg_tx}）")
@@ -3367,7 +3481,7 @@ with st.sidebar:
 
     st.divider()
     st.markdown("### 資料管理")
-    st.caption("📄 PPT 匯出：動態 4／5 頁版（含趨勢圖專頁與全樓層縮放）")
+    st.caption("📄 PPT 匯出：動態 4／5 頁版（按需產生，不拖慢切案）")
     sb_projects_map = load_supabase_projects_map()
     st.caption(
         f"🗄️ Supabase 閉環：{'已連線' if SUPABASE_REST_URL and SUPABASE_KEY else '未設定'}"
@@ -3444,6 +3558,9 @@ with st.sidebar:
                         merged_df = _normalize_transactions_df(pd.concat([base_df, sb_tx_df, up_df], ignore_index=True))
                         st.session_state["live_df"] = merged_df
                         merged_df.to_pickle(CACHE_FILE)
+                        fp = get_supabase_tx_fingerprint()
+                        if fp is not None:
+                            save_json_cache(SB_META_FILE, fp)
                         st.success(f"{msg}；目前快取共 {len(merged_df)} 筆。")
                         st.rerun()
                     else:
@@ -3460,12 +3577,8 @@ with st.sidebar:
     for idx, (label, url) in enumerate(EXTERNAL_SOURCES[:5]):
         src_cols[idx % 2].link_button(label, url, use_container_width=True)
 
-sb_tx_df = load_supabase_transactions()
-base_live_df = st.session_state.get("live_df", pd.DataFrame())
-if not sb_tx_df.empty or not base_live_df.empty:
-    merged_live = _normalize_transactions_df(pd.concat([base_live_df, sb_tx_df], ignore_index=True))
-    if not merged_live.empty:
-        st.session_state["live_df"] = merged_live
+# 輕量指紋檢查：每次開啟網站只比對一次 Supabase 總筆數與最新 ID
+smart_load_live_df()
 
 df_raw = st.session_state.get("live_df", pd.DataFrame())
 ntpc_lic_df = st.session_state.get("ntpc_lic_df", pd.DataFrame())
@@ -3879,6 +3992,10 @@ with tab1:
                             <span class="hero-big-num">{avg_unit:.1f}</span><span class="hero-big-unit">萬/坪</span>
                             <div class="hero-sub-label">平均成交單價（扣車位）</div>
                         </div>
+                        <div style="text-align:right;">
+                            <span class="hero-speed-num">{avg_monthly_sales:.1f}</span><span class="hero-speed-unit">戶/月</span>
+                            <div class="hero-sub-label">平均月去化戶數</div>
+                        </div>
                     </div>
                 </div>
                 <div class="mini-grid">
@@ -3893,21 +4010,11 @@ with tab1:
         )
     with row1_right:
         with st.container(border=True):
-            r_hdr_l, r_hdr_r = st.columns([2.2, 1.1])
-            with r_hdr_l:
-                st.markdown(
-                    f"<span style='font-size:1.12rem;font-weight:800;color:{T['text']};'>每月成交趨勢與單價走勢</span>  \n"
-                    f"<span style='font-size:0.84rem;color:{T['muted']};'>{first_ym} – {latest_ym} 交易筆數與單價走勢</span>",
-                    unsafe_allow_html=True,
-                )
-            with r_hdr_r:
-                st.markdown(
-                    f"<div style='text-align:right;line-height:1.15;'>"
-                    f"<span class='hero-speed-num'>{avg_monthly_sales:.1f}</span><span class='hero-speed-unit'>戶/月</span>"
-                    f"<div class='hero-sub-label' style='margin-top:2px;font-size:0.82rem;'>平均月去化戶數</div>"
-                    f"</div>",
-                    unsafe_allow_html=True,
-                )
+            st.markdown(
+                f"<span style='font-size:1.12rem;font-weight:800;color:{T['text']};'>每月成交趨勢與單價走勢</span>  \n"
+                f"<span style='font-size:0.84rem;color:{T['muted']};'>{first_ym} – {latest_ym} 交易筆數與單價走勢</span>",
+                unsafe_allow_html=True,
+            )
             monthly = (
                 case_df.groupby("交易年月")
                 .agg(交易筆數=("門牌", "count"), 平均單價=("扣車位單價", "mean"))
@@ -3951,7 +4058,7 @@ with tab1:
                 yaxis=dict(
                     title="交易筆數",
                     title_font=dict(size=12, color="#2563EB"),
-                    gridcolor=T["grid_color"],
+                    showgrid=False,
                     range=[0, max_cnt_y * 1.25],
                     tickfont=dict(size=12, color=T["muted"]),
                 ),
@@ -4211,31 +4318,35 @@ with tab1:
                             st.rerun()
 
                 if PPTX_AVAILABLE:
-                    pptx_bytes = export_3slide_pptx(
-                        selected_case,
-                        [f"{k}：{v}" for k, v, _ in spec_items],
-                        feat_text,
-                        persp_local_for_pptx,
-                        floorplan_local_for_pptx,
-                        unit_summary_df,
-                        period_rows,
-                        matrix_export_df,
-                        unit_area_row=unit_area_row_pptx,
-                        avg_price_row=avg_price_row_pptx,
-                        total_cnt=n_filtered,
-                        avg_unit=avg_unit,
-                        latest_roc_yr=latest_roc_yr,
-                        case_df=case_df,
-                        pacing_insights=pacing_insights,
-                        fp_info=fp_info,
-                    )
-                    st.download_button(
-                        "📊 一鍵匯出 PPT",
-                        data=pptx_bytes,
-                        file_name=f"{selected_case}_業主簡報.pptx",
-                        mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                        use_container_width=True,
-                    )
+                    pptx_state_key = f"pptx_bytes_{deal_mode}_{norm_selected_case}_{n_filtered}_{avg_unit:.1f}"
+                    if st.button("📊 產生此案業主簡報 PPT", key=f"btn_gen_{pptx_state_key}", use_container_width=True):
+                        with st.spinner("正在產生簡報 PPT..."):
+                            st.session_state[pptx_state_key] = export_3slide_pptx(
+                                selected_case,
+                                [f"{k}：{v}" for k, v, _ in spec_items],
+                                feat_text,
+                                persp_local_for_pptx,
+                                floorplan_local_for_pptx,
+                                unit_summary_df,
+                                period_rows,
+                                matrix_export_df,
+                                unit_area_row=unit_area_row_pptx,
+                                avg_price_row=avg_price_row_pptx,
+                                total_cnt=n_filtered,
+                                avg_unit=avg_unit,
+                                latest_roc_yr=latest_roc_yr,
+                                case_df=case_df,
+                                pacing_insights=pacing_insights,
+                                fp_info=fp_info,
+                            )
+                    if st.session_state.get(pptx_state_key):
+                        st.download_button(
+                            "⬇️ 下載已產生的 PPT",
+                            data=st.session_state[pptx_state_key],
+                            file_name=f"{selected_case}_業主簡報.pptx",
+                            mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                            use_container_width=True,
+                        )
                 else:
                     st.warning("尚未安裝 `python-pptx`，請於 `requirements.txt` 加入後點 Manage app → Reboot app。")
 
@@ -4272,9 +4383,11 @@ with tab1:
                         icon=folium.DivIcon(html=tag_html_case),
                     ).add_to(m_case)
                     st_folium(m_case, width=None, height=280, key=f"case_map_{deal_mode}_{norm_selected_case}", returned_objects=[])
-                    st.caption(f"定位來源：`{case_geo_src}`｜查詢基準：{geo_target_case}")
+                    coord_txt = f"{case_coord[0]:.6f}, {case_coord[1]:.6f}"
+                    fallback_note = "（未命中精準座標，已退回行政區中心）" if case_geo_src == "dist_fallback" else ""
+                    st.caption(f"定位來源：`{case_geo_src}`｜查詢基準：{geo_target_case}｜經緯度：`{coord_txt}` {fallback_note}")
                 else:
-                    st.caption("目前無法解析此案座標，請確認地號或門牌是否完整。")
+                    st.caption(f"定位來源：`miss`｜查詢基準：{geo_target_case}｜經緯度：**未查到**（請確認地號或門牌是否完整）")
 
                 st.markdown('<div class="spec-section-title">➢ 官方資料來源</div>', unsafe_allow_html=True)
                 o_cols = st.columns(2)
