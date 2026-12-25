@@ -1,3 +1,4 @@
+import hashlib
 import html
 import io
 import json
@@ -7,8 +8,23 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from dateutil.relativedelta import relativedelta
+
+try:
+    from zoneinfo import ZoneInfo
+    TW_TZ = ZoneInfo("Asia/Taipei")
+except Exception:
+    TW_TZ = timezone(timedelta(hours=8))
+
+
+def now_tw() -> datetime:
+    return datetime.now(TW_TZ)
+
+
+def fmt_tw_from_ts(ts: float, fmt: str = "%Y-%m-%d %H:%M") -> str:
+    return datetime.fromtimestamp(ts, tz=TW_TZ).strftime(fmt)
+
 
 import folium
 import pandas as pd
@@ -2033,7 +2049,7 @@ def save_and_diff_snapshot(combined_df):
     prev = load_json_cache(SNAPSHOT_FILE)
     cur_cases = sorted(combined_df["建案名稱"].dropna().unique().tolist())
     cur = {
-        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "updated_at": now_tw().strftime("%Y-%m-%d %H:%M"),
         "total_rows": int(len(combined_df)),
         "presale_rows": int((combined_df["交易類型"] == "預售").sum()),
         "resale_rows": int((combined_df["交易類型"] == "成屋").sum()),
@@ -2304,6 +2320,141 @@ def fetch_presale_backup_176351():
         return merged, f"OK ({len(csv_names)} 檔, 雙北 {len(merged)} 筆)"
     except Exception as e:
         return pd.DataFrame(), f"{type(e).__name__}: {str(e)[:50]}"
+
+
+def _build_176351_case_key(city, district, case_name, land_no=""):
+    raw = f"{(city or '').strip()}|{(district or '').strip()}|{re.sub(r'\s+', '', case_name or '')}|{(land_no or '').strip()}"
+    return hashlib.md5(raw.encode("utf-8")).hexdigest()
+
+
+def sync_176351_df_to_supabase(backup_df: pd.DataFrame, batch_size: int = 300):
+    """分批 upsert 雙北 176351 預售建案備查資料至 Supabase presale_backup_176351。"""
+    write_key = SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY
+    if backup_df is None or backup_df.empty or not SUPABASE_REST_URL or not write_key:
+        return False, 0, "缺少資料或 Supabase 寫入金鑰"
+
+    name_col = next((c for c in backup_df.columns if any(k in str(c) for k in ("建案名稱", "案名", "名稱"))), None)
+    if not name_col:
+        return False, 0, "找不到建案名稱欄位"
+
+    def _pick_val(row, *kws, exclude=()):
+        for c in backup_df.columns:
+            cs = str(c)
+            if any(ex in cs for ex in exclude):
+                continue
+            if any(k in cs for k in kws):
+                v = row.get(c, "")
+                if pd.notna(v):
+                    vs = str(v).strip()
+                    if vs and vs.lower() != "nan":
+                        return vs
+        return ""
+
+    records_by_key = {}
+    for _, r in backup_df.iterrows():
+        case_name = str(r.get(name_col, "") or "").strip()
+        if not case_name or case_name.lower() == "nan":
+            continue
+        city = _pick_val(r, "縣市", "直轄市").replace("臺", "台")
+        dist = _pick_val(r, "鄉鎮市區", "行政區")
+        land_no = _pick_val(r, "坐落基地", "基地坐落", "座落基地", "地號")
+        ck = _build_176351_case_key(city, dist, case_name, land_no)
+        records_by_key[ck] = {
+            "case_key": ck,
+            "city": city,
+            "district": dist,
+            "case_name": case_name,
+            "land_no": land_no,
+            "license_no": format_license_no(_pick_val(r, "建造執照", "使用執照", "執照號碼", exclude=("日期", "核發", "核准", "領照"))),
+            "builder": strip_owner_name(_pick_val(r, "起造人", "投資興建", "建設")),
+            "contractor": _pick_val(r, "承造人", "營造公司", "營造"),
+            "architect": _pick_val(r, "設計人", "建築設計", "建築師"),
+            "site_area": format_site_area_ping(_pick_val(r, "基地面積", "面積")),
+            "floors": _pick_val(r, "地上層數", "樓層", exclude=("日期",)),
+            "total_units": _pick_val(r, "層棟戶數", "棟戶數", "戶數", "棟戶"),
+            "structure": _pick_val(r, "主要建材", "構造種類", "房屋結構"),
+            "zoning": _pick_val(r, "使用分區", "都市計畫", "分區"),
+            "source_updated_at": _pick_val(r, "更新日期", "備查日期", "申報日期"),
+            "raw_payload": {str(k): (None if pd.isna(v) else str(v)) for k, v in r.to_dict().items()},
+        }
+
+    records = list(records_by_key.values())
+    if not records:
+        return False, 0, "沒有可同步的雙北 176351 資料"
+
+    pushed = 0
+    url = f"{SUPABASE_REST_URL}/presale_backup_176351?on_conflict=case_key"
+    headers = _sb_write_headers("resolution=merge-duplicates,return=minimal")
+    for i in range(0, len(records), batch_size):
+        chunk = records[i : i + batch_size]
+        resp = requests.post(url, headers=headers, json=chunk, timeout=30)
+        if resp.status_code not in (200, 201, 204):
+            return False, pushed, f"HTTP {resp.status_code}: {resp.text[:200]}"
+        pushed += len(chunk)
+    return True, pushed, f"已同步 {pushed} 筆至 presale_backup_176351"
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def load_supabase_176351_df(max_pages: int = 30) -> pd.DataFrame:
+    """從 Supabase presale_backup_176351 讀取備查資料，失敗時退回本機快取。"""
+    if SUPABASE_REST_URL and SUPABASE_KEY:
+        all_rows, offset, limit = [], 0, 1000
+        try:
+            for _ in range(max_pages):
+                headers = _sb_headers()
+                headers["Range-Unit"] = "items"
+                headers["Range"] = f"{offset}-{offset + limit - 1}"
+                resp = requests.get(
+                    f"{SUPABASE_REST_URL}/presale_backup_176351",
+                    params={
+                        "select": "case_key,city,district,case_name,land_no,license_no,builder,contractor,architect,site_area,floors,total_units,structure,zoning,source_updated_at,updated_at",
+                        "order": "case_key.asc",
+                    },
+                    headers=headers,
+                    timeout=20,
+                )
+                if resp.status_code not in (200, 206):
+                    break
+                batch = resp.json() or []
+                if not batch:
+                    break
+                all_rows.extend(batch)
+                if len(batch) < limit:
+                    break
+                offset += limit
+            if all_rows:
+                df_sb = pd.DataFrame(all_rows).rename(
+                    columns={
+                        "city": "縣市",
+                        "district": "鄉鎮市區",
+                        "case_name": "建案名稱",
+                        "land_no": "坐落基地",
+                        "license_no": "建造執照",
+                        "builder": "起造人",
+                        "contractor": "承造人",
+                        "architect": "設計人",
+                        "site_area": "基地面積",
+                        "floors": "地上層數",
+                        "total_units": "層棟戶數",
+                        "structure": "主要建材",
+                        "zoning": "使用分區",
+                        "source_updated_at": "更新日期",
+                    }
+                )
+                try:
+                    df_sb.to_pickle(PRESALE_BACKUP_CACHE)
+                except Exception:
+                    pass
+                return df_sb
+        except Exception:
+            pass
+
+    if os.path.exists(PRESALE_BACKUP_CACHE):
+        try:
+            return pd.read_pickle(PRESALE_BACKUP_CACHE)
+        except Exception:
+            pass
+    return pd.DataFrame()
 
 
 def lookup_176351_spec(backup_df, case_name, dist):
@@ -2813,13 +2964,13 @@ def build_styled_excel(
     ws3 = wb.create_sheet("稽核與來源紀錄")
     park_series = case_df[case_df["車位價(萬)"] > 0]["車位價(萬)"] if len(case_df) > 0 else pd.Series(dtype=float)
     audit_rows = [
-        ("匯出時間", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        ("匯出時間", now_tw().strftime("%Y-%m-%d %H:%M:%S")),
         ("建案／模式", case_name),
         ("有效筆數", len(case_df)),
         ("平均單價（扣車位）", f"{case_df['扣車位單價'].mean():.2f} 萬/坪" if len(case_df) > 0 else "-"),
         ("車位均價", f"{park_series.mean():.1f} 萬" if len(park_series) > 0 else "-"),
         ("三向對帳結果", "；".join(audit_issues) if audit_issues else "通過（無異常）"),
-        ("資料來源", "內政部實價登錄 + 176351 預售備查 + 雙北建照/使照 + Supabase 閉環"),
+        ("資料來源", "內政部實價登錄 + 176351 預售建案備查 + 雙北建照/使照 + Supabase 閉環"),
     ]
     for idx, (k, v) in enumerate(audit_rows, start=1):
         ws3.cell(row=idx, column=1, value=k).font = Font(name="Microsoft JhengHei", size=10, bold=True)
@@ -3054,7 +3205,7 @@ def fetch_moi_opendata(existing_df=None):
                             ym_min, ym_max = part["交易年月"].min(), part["交易年月"].max()
                             ok_list.append(f"{label}({ym_min}~{ym_max}, 預{n_pre}/成{n_res})")
                             if label.startswith("前期-"):
-                                synced_prev[label] = datetime.now().strftime("%Y-%m-%d %H:%M")
+                                synced_prev[label] = now_tw().strftime("%Y-%m-%d %H:%M")
                             success = True
                             break
                         last_err = f"無資料(略過{skipped})"
@@ -3070,7 +3221,7 @@ def fetch_moi_opendata(existing_df=None):
     save_json_cache(PREV_BATCHES_FILE, synced_prev)
 
     st.session_state["last_sync_diag"] = {
-        "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "time": now_tw().strftime("%Y-%m-%d %H:%M"),
         "ok": ok_list,
         "fail": fail_list,
     }
@@ -3383,7 +3534,7 @@ def _parse_uploaded_lvr_file(uploaded_file) -> pd.DataFrame:
 
 
 def run_full_sync(current_roc):
-    with st.spinner("同步雙北預售＋成屋實登、176351 備查與建照使照中..."):
+    with st.spinner("同步雙北預售＋成屋實登、176351 預售建案備查與建照使照中..."):
         live = fetch_moi_opendata(existing_df=st.session_state.get("live_df"))
         if not live.empty:
             st.session_state["live_df"] = live
@@ -3394,7 +3545,7 @@ def run_full_sync(current_roc):
                 fp = get_supabase_tx_fingerprint()
                 if fp is not None:
                     save_json_cache(SB_META_FILE, fp)
-                st.success(f"🗄️ Supabase 同步：{msg_tx}")
+                st.success(f"🗄️ Supabase 實登同步：{msg_tx}")
             else:
                 st.warning(f"※ Supabase 實登寫入略過（{msg_tx}）")
         else:
@@ -3403,9 +3554,15 @@ def run_full_sync(current_roc):
         backup_df, backup_msg = fetch_presale_backup_176351()
         if not backup_df.empty:
             st.session_state["presale_backup_df"] = backup_df
-            st.success(f"176351 備查更新：{backup_msg}")
+            st.success(f"176351 預售建案備查更新：{backup_msg}")
+            ok_b, _cnt_b, msg_b = sync_176351_df_to_supabase(backup_df)
+            if ok_b:
+                load_supabase_176351_df.clear()
+                st.success(f"🗄️ Supabase 176351 同步：{msg_b}")
+            else:
+                st.warning(f"※ Supabase 176351 寫入略過（{msg_b}）")
         else:
-            st.caption(f"※ 176351 備查暫未更新（{backup_msg}）")
+            st.caption(f"※ 176351 預售建案備查暫未更新（{backup_msg}）")
 
         ntpc_df = fetch_ntpc_licenses(existing_df=st.session_state.get("ntpc_lic_df"))
         if not ntpc_df.empty:
@@ -3413,7 +3570,7 @@ def run_full_sync(current_roc):
             nb_build, nb_use = split_build_use_dfs(ntpc_df)
             st.session_state["ntpc_build_lic_df"] = nb_build
             st.session_state["ntpc_use_lic_df"] = nb_use
-            st.success(f"新北執照存根＋分區快取累積：共 {len(ntpc_df)} 筆（建照 {len(nb_build)} / 使照 {len(nb_use)}）")
+            st.success(f"新北使照存根＋分區快取累積：共 {len(ntpc_df)} 筆（建照 {len(nb_build)} / 使照 {len(nb_use)}）")
         else:
             st.warning("新北使照 API 暫無回傳資料，保留既有快取。")
 
@@ -3423,9 +3580,9 @@ def run_full_sync(current_roc):
             tb_build, tb_use = split_build_use_dfs(tpe_df)
             st.session_state["tpe_build_lic_df"] = tb_build
             st.session_state["tpe_use_lic_df"] = tb_use
-            st.success(f"台北建照/使照快取累積：共 {len(tpe_df)} 筆（建照 {len(tb_build)} / 使照 {len(tb_use)}）")
+            st.success(f"台北使照/建照快取累積：共 {len(tpe_df)} 筆（建照 {len(tb_build)} / 使照 {len(tb_use)}）")
         else:
-            st.caption("※ 台北建照/使照 XML 目前無回傳（沿用既有快取／Supabase）。")
+            st.caption("※ 台北使照/建照 XML 目前無回傳（沿用既有快取／Supabase）。")
 
 
 for key, path in [
@@ -3439,6 +3596,12 @@ for key, path in [
             st.session_state[key] = pd.read_pickle(path)
         except Exception:
             pass
+
+# 若本機 176351 預售建案備查快取為空，自動從 Supabase presale_backup_176351 拉回
+if not isinstance(st.session_state.get("presale_backup_df"), pd.DataFrame) or st.session_state["presale_backup_df"].empty:
+    sb_176351_df = load_supabase_176351_df()
+    if not sb_176351_df.empty:
+        st.session_state["presale_backup_df"] = sb_176351_df
 
 for base_key, b_key, u_key in [
     ("ntpc_lic_df", "ntpc_build_lic_df", "ntpc_use_lic_df"),
@@ -3454,7 +3617,7 @@ lic_map = load_json_with_supabase(LIC_MAP_FILE, "license_map", "case_key", "lice
 manual_lic_meta = load_json_with_supabase(MANUAL_LIC_META_FILE, "manual_license_meta", "case_key", "payload", is_json=True)
 spec_overrides = load_json_with_supabase(SPEC_OVERRIDE_FILE, "case_spec_overrides", "case_key", "payload", is_json=True)
 media_meta = load_json_with_supabase(MEDIA_META_FILE, "case_media_meta", "case_key", "payload", is_json=True)
-current_roc = datetime.now().year - 1911
+current_roc = now_tw().year - 1911
 
 
 def _render_source_preview_5(label, df_src, exp_key):
@@ -3493,15 +3656,15 @@ with st.sidebar:
 
     for label, path, sk in [
         ("⚡ 實登快取", CACHE_FILE, "live_df"),
-        ("📋 176351 備查快取", PRESALE_BACKUP_CACHE, "presale_backup_df"),
-        ("🏛️ 新北建照快取", NTPC_LIC_CACHE, "ntpc_lic_df"),
+        ("📋 176351 預售建案備查", PRESALE_BACKUP_CACHE, "presale_backup_df"),
+        ("🏛️ 新北使照快取", NTPC_LIC_CACHE, "ntpc_lic_df"),
         ("🏛️ 台北使照快取", TPE_LIC_CACHE, "tpe_lic_df"),
     ]:
         if os.path.exists(path):
-            ts = datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d %H:%M")
+            ts = fmt_tw_from_ts(os.path.getmtime(path))
             df_c = st.session_state.get(sk, pd.DataFrame())
             cnt_txt = f"（{len(df_c)} 筆）" if (isinstance(df_c, pd.DataFrame) and not df_c.empty) else ""
-            st.caption(f"{label}：{ts}{cnt_txt}")
+            st.caption(f"{label}：{ts}{cnt_txt}（台灣時間）")
         else:
             df_c = st.session_state.get(sk, pd.DataFrame())
             st.caption(f"{label}：尚未建立快取")
@@ -3516,10 +3679,10 @@ with st.sidebar:
     last_diag = st.session_state.get("last_sync_diag")
     if last_diag:
         st.caption(
-            f"📡 最近同步（{last_diag.get('time')}）：成功 {len(last_diag.get('ok', []))} 期 / 失敗 {len(last_diag.get('fail', []))} 期"
+            f"📡 最近同步（{last_diag.get('time')} 台灣時間）：成功 {len(last_diag.get('ok', []))} 期 / 失敗 {len(last_diag.get('fail', []))} 期"
         )
 
-    if st.button(f"🔄 一鍵同步雙北實登＋建照使照 (114–{current_roc}年)", use_container_width=True):
+    if st.button(f"🔄 一鍵同步雙北實登＋176351＋使照 (114–{current_roc}年)", use_container_width=True):
         run_full_sync(current_roc)
         st.rerun()
 
@@ -3586,8 +3749,8 @@ tpe_lic_df = st.session_state.get("tpe_lic_df", pd.DataFrame())
 presale_backup_df = st.session_state.get("presale_backup_df", pd.DataFrame())
 
 if df_raw.empty:
-    st.info(f"請展開左側欄（或直接點下方按鈕）執行「🔄 一鍵同步雙北實登＋建照使照 (114–{current_roc}年)」載入資料。")
-    if st.button(f"🔄 立即同步雙北實登＋建照使照 (114–{current_roc}年)", type="primary"):
+    st.info(f"請展開左側欄（或直接點下方按鈕）執行「🔄 一鍵同步雙北實登＋176351＋使照 (114–{current_roc}年)」載入資料。")
+    if st.button(f"🔄 立即同步雙北實登＋176351＋使照 (114–{current_roc}年)", type="primary"):
         run_full_sync(current_roc)
         st.rerun()
     st.stop()
@@ -3609,7 +3772,7 @@ with h_mode:
 
 df = df_raw[df_raw["交易類型"] == deal_mode].copy()
 if df.empty:
-    st.warning(f"目前快取中沒有「{deal_mode}」資料，請按左側「🔄 一鍵同步雙北實登＋建照使照」重新下載。")
+    st.warning(f"目前快取中沒有「{deal_mode}」資料，請按左側「🔄 一鍵同步雙北實登＋176351＋使照」重新下載。")
     st.stop()
 
 df["建案名稱"] = df["建案名稱"].apply(normalize_case_name)
@@ -4235,7 +4398,7 @@ with tab1:
                     unsafe_allow_html=True,
                 )
                 if backup_spec:
-                    st.caption("✅ 已套用 176351 雙北預售屋備查資料補齊。")
+                    st.caption("✅ 已套用 176351 預售建案備查資料補齊。")
 
                 feat_text = ov.get("個案特色", "")
                 st.markdown('<div class="spec-section-title">➢ 個案特色</div>', unsafe_allow_html=True)
