@@ -217,9 +217,15 @@ export async function listMarketCases(
   }
 
   // 2) 預售全量分頁計算全區均價；成屋／全部針對精準定位建案以 80 案分批查詢（1秒內完成）
-  let lvrRows: Array<Record<string, unknown>> = [];
-  if (dealType === "presale") {
-    const totalCount = Math.min(countRes.count ?? 26000, 30000);
+  const fetchPresaleRows = async (): Promise<Array<Record<string, unknown>>> => {
+    let preCountQ = sb
+      .from("lvr_transactions")
+      .select("id", { count: "exact", head: true })
+      .eq("deal_type", "預售")
+      .neq("is_excluded", "是");
+    if (bounds) preCountQ = preCountQ.gte("ym", bounds.gte).lte("ym", bounds.lte);
+    const preCount = dealType === "presale" ? countRes.count : (await preCountQ).count;
+    const totalCount = Math.min(preCount ?? 26000, 35000);
     const pages = Math.max(1, Math.ceil(totalCount / 1000));
     const pagePromises = Array.from({ length: pages }, (_, p) => {
       let q = sb
@@ -229,34 +235,34 @@ export async function listMarketCases(
         .neq("is_excluded", "是")
         .order("id", { ascending: true })
         .range(p * 1000, p * 1000 + 999);
-      if (bounds) {
-        q = q.gte("ym", bounds.gte).lte("ym", bounds.lte);
-      }
+      if (bounds) q = q.gte("ym", bounds.gte).lte("ym", bounds.lte);
       return q;
     });
     const pageResults = await Promise.all(pagePromises);
-    lvrRows = pageResults.flatMap((r) => (r.data ?? []) as Array<Record<string, unknown>>);
-  } else {
+    return pageResults.flatMap((r) => (r.data ?? []) as Array<Record<string, unknown>>);
+  };
+
+  const fetchExistingRows = async (): Promise<Array<Record<string, unknown>>> => {
     const allKeys = Array.from(geoMap.keys());
     const chunks: string[][] = [];
-    for (let i = 0; i < allKeys.length; i += 80) {
-      chunks.push(allKeys.slice(i, i + 80));
+    for (let i = 0; i < allKeys.length; i += 40) {
+      chunks.push(allKeys.slice(i, i + 40));
     }
     const batchResults: Array<Record<string, unknown>> = [];
-    for (let b = 0; b < chunks.length; b += 6) {
-      const slice = chunks.slice(b, b + 6);
+    for (let b = 0; b < chunks.length; b += 8) {
+      const slice = chunks.slice(b, b + 8);
       const resList = await Promise.all(
         slice.map(async (keys) => {
           const outChunk: Array<Record<string, unknown>> = [];
-          for (let page = 0; page < 4; page++) {
+          for (let page = 0; page < 8; page++) {
             let q = sb
               .from("lvr_transactions")
               .select("case_name, district, net_unit_price, total_floors, ym")
               .in("case_name", keys)
+              .eq("deal_type", "成屋")
               .neq("is_excluded", "是")
               .order("id", { ascending: true })
               .range(page * 1000, page * 1000 + 999);
-            if (dbDealType) q = q.eq("deal_type", dbDealType);
             if (bounds) q = q.gte("ym", bounds.gte).lte("ym", bounds.lte);
             const r = await q;
             const rows = (r.data ?? []) as Array<Record<string, unknown>>;
@@ -268,7 +274,17 @@ export async function listMarketCases(
       );
       for (const rows of resList) batchResults.push(...rows);
     }
-    lvrRows = batchResults;
+    return batchResults;
+  };
+
+  let lvrRows: Array<Record<string, unknown>> = [];
+  if (dealType === "presale") {
+    lvrRows = await fetchPresaleRows();
+  } else if (dealType === "existing") {
+    lvrRows = await fetchExistingRows();
+  } else {
+    const [preRows, existRows] = await Promise.all([fetchPresaleRows(), fetchExistingRows()]);
+    lvrRows = [...preRows, ...existRows];
   }
   const lvrByCase = new Map<
     string,
