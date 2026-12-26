@@ -144,31 +144,50 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "invalid_coords" }, { status: 400 });
     }
     const straightM = haversineM(fromLat, fromLon, toLat, toLon);
-    try {
-      const osrmUrl = `https://router.project-osrm.org/route/v1/foot/${fromLon},${fromLat};${toLon},${toLat}?overview=full&geometries=geojson`;
-      const res = await fetch(osrmUrl, { signal: AbortSignal.timeout(4500) });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          routes?: Array<{
-            distance: number;
-            duration: number;
-            geometry: { coordinates: Array<[number, number]> };
-          }>;
-        };
-        const route = data.routes?.[0];
-        if (route && route.geometry?.coordinates?.length >= 2) {
-          const distM = Math.round(route.distance);
-          const walkMin = Math.max(1, Math.round(distM / 78));
-          return NextResponse.json({
-            coordinates: route.geometry.coordinates,
-            distanceM: distM,
-            walkMin,
-            source: "osrm",
-          });
+    // 優先使用 FOSSGIS 官方真實行人路網（支援行人天橋如辰光橋、公園步道、斑馬線，不會像汽車單行道繞一大圈）
+    const routingEndpoints = [
+      {
+        tag: "osm_foot",
+        url: `https://routing.openstreetmap.de/routed-foot/route/v1/foot/${fromLon},${fromLat};${toLon},${toLat}?overview=full&geometries=geojson`,
+      },
+      {
+        tag: "osrm_fallback",
+        url: `https://router.project-osrm.org/route/v1/foot/${fromLon},${fromLat};${toLon},${toLat}?overview=full&geometries=geojson`,
+      },
+    ];
+    for (const ep of routingEndpoints) {
+      try {
+        const res = await fetch(ep.url, {
+          signal: AbortSignal.timeout(5500),
+          headers: { "User-Agent": "real-estate-ai-dashboard/1.0" },
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            routes?: Array<{
+              distance: number;
+              duration: number;
+              geometry: { coordinates: Array<[number, number]> };
+            }>;
+          };
+          const route = data.routes?.[0];
+          if (route && route.geometry?.coordinates?.length >= 2) {
+            const distM = Math.round(route.distance);
+            // 防呆：若備援汽車引擎距離超過直線距離 2.6 倍且 > 400m，不採信荒謬繞路
+            if (ep.tag === "osrm_fallback" && straightM > 120 && distM > straightM * 2.6) {
+              continue;
+            }
+            const walkMin = Math.max(1, Math.round(distM / 74));
+            return NextResponse.json({
+              coordinates: route.geometry.coordinates,
+              distanceM: distM,
+              walkMin,
+              source: ep.tag,
+            });
+          }
         }
+      } catch {
+        // try next endpoint
       }
-    } catch {
-      // fallback below
     }
     const midLon = fromLon + (toLon - fromLon) * 0.55;
     const midLat = fromLat + (toLat - fromLat) * 0.25;

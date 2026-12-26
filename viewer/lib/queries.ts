@@ -124,57 +124,95 @@ function haversineM(lat1: number, lon1: number, lat2: number, lon2: number): num
 }
 
 /** 輕量全雙北 3D 實登行情清單（給首頁 3D 紅綠立體大樓大地圖 & 周邊競品用，附 60 秒記憶體快取） */
-let _marketCache: { at: number; items: MarketCase3D[]; districtAvg: Record<string, number> } | null = null;
+/** 全量雙北 3D 實登行情清單（支援民國年篩選 all / 115 / 114，全量分頁精確計算、按年快取 5 分鐘） */
+const _marketCacheByYear = new Map<
+  string,
+  { at: number; items: MarketCase3D[]; districtAvg: Record<string, number>; availableYears: string[] }
+>();
 
-export async function listMarketCases(force = false): Promise<{
+export function rocYearToAdBounds(yearKey: string): { gte: string; lte: string } | null {
+  const y = Number(yearKey);
+  if (!Number.isFinite(y) || y < 100 || y > 130) return null;
+  const ad = y + 1911;
+  return { gte: `${ad}-01`, lte: `${ad}-12` };
+}
+
+export async function listMarketCases(
+  yearKey = "all",
+  force = false,
+): Promise<{
   cases: MarketCase3D[];
   districtAvg: Record<string, number>;
+  year: string;
+  availableYears: string[];
 }> {
+  const normYear = yearKey && yearKey !== "all" ? String(yearKey).trim() : "all";
   if (!isSupabaseConfigured || !supabase) {
-    return { cases: [], districtAvg: {} };
+    return { cases: [], districtAvg: {}, year: normYear, availableYears: ["115", "114"] };
   }
-  if (!force && _marketCache && Date.now() - _marketCache.at < 60_000) {
-    return { cases: _marketCache.items, districtAvg: _marketCache.districtAvg };
+  const cached = _marketCacheByYear.get(normYear);
+  if (!force && cached && Date.now() - cached.at < 300_000) {
+    return {
+      cases: cached.items,
+      districtAvg: cached.districtAvg,
+      year: normYear,
+      availableYears: cached.availableYears,
+    };
   }
 
-  // 平行抓取：1) 全量已精準定位座標 2) projects 基本資料 3) 近期預售實登行情（最多 6000 筆覆蓋雙北各案）
-  const [geoRes1, geoRes2, projRes1, projRes2, lvr1, lvr2, lvr3] = await Promise.all([
-    supabase
+  const bounds = rocYearToAdBounds(normYear);
+  const sb = supabase;
+
+  // 1) 平行取得精準座標 + 建案主檔 + 該年度預售實登總筆數
+  let countQuery = sb
+    .from("lvr_transactions")
+    .select("id", { count: "exact", head: true })
+    .eq("deal_type", "預售")
+    .neq("is_excluded", "是");
+  if (bounds) {
+    countQuery = countQuery.gte("ym", bounds.gte).lte("ym", bounds.lte);
+  }
+
+  const [geoRes1, geoRes2, projRes1, projRes2, countRes] = await Promise.all([
+    sb
       .from("case_geo_cache")
       .select("case_key, district, lat, lon, bbox, source")
-      .in("source", ["manual", "nlsc_landno", "nlsc_doorplate", "arcgis", "nominatim", "nlsc_road"])
+      .in("source", ["manual", "nlsc_landno", "nlsc_doorplate", "nominatim", "nlsc_road"])
       .range(0, 999),
-    supabase
+    sb
       .from("case_geo_cache")
       .select("case_key, district, lat, lon, bbox, source")
-      .in("source", ["manual", "nlsc_landno", "nlsc_doorplate", "arcgis", "nominatim", "nlsc_road"])
+      .in("source", ["manual", "nlsc_landno", "nlsc_doorplate", "nominatim", "nlsc_road"])
       .range(1000, 1999),
-    supabase
+    sb
       .from("projects")
       .select("case_key, city, district, floors, total_units, builder, lat, lon, land_bbox")
       .range(0, 999),
-    supabase
+    sb
       .from("projects")
       .select("case_key, city, district, floors, total_units, builder, lat, lon, land_bbox")
       .range(1000, 1999),
-    supabase
-      .from("lvr_transactions")
-      .select("case_name, district, net_unit_price, total_floors")
-      .eq("deal_type", "預售")
-      .range(0, 999),
-    supabase
-      .from("lvr_transactions")
-      .select("case_name, district, net_unit_price, total_floors")
-      .eq("deal_type", "預售")
-      .range(1000, 1999),
-    supabase
-      .from("lvr_transactions")
-      .select("case_name, district, net_unit_price, total_floors")
-      .eq("deal_type", "預售")
-      .range(2000, 2999),
+    countQuery,
   ]);
 
-  const lvrRows = [...(lvr1.data ?? []), ...(lvr2.data ?? []), ...(lvr3.data ?? [])];
+  // 2) 全量分頁平行抓取該年度所有預售實登（每頁 1,000 筆，最多 30 頁 = 30,000 筆）
+  const totalCount = Math.min(countRes.count ?? 26000, 30000);
+  const pages = Math.max(1, Math.ceil(totalCount / 1000));
+  const pagePromises = Array.from({ length: pages }, (_, p) => {
+    let q = sb
+      .from("lvr_transactions")
+      .select("case_name, district, net_unit_price, total_floors, ym")
+      .eq("deal_type", "預售")
+      .neq("is_excluded", "是")
+      .order("id", { ascending: true })
+      .range(p * 1000, p * 1000 + 999);
+    if (bounds) {
+      q = q.gte("ym", bounds.gte).lte("ym", bounds.lte);
+    }
+    return q;
+  });
+  const pageResults = await Promise.all(pagePromises);
+  const lvrRows = pageResults.flatMap((r) => r.data ?? []);
   const lvrByCase = new Map<
     string,
     { sum: number; cnt: number; totalCnt: number; floors: Map<number, number>; district: string }
@@ -299,8 +337,9 @@ export async function listMarketCases(force = false): Promise<{
   // 有實登成交的排前面（依筆數由高到低）
   out.sort((a, b) => b.tx_count - a.tx_count || (b.avg_unit_price ?? 0) - (a.avg_unit_price ?? 0));
 
-  _marketCache = { at: Date.now(), items: out, districtAvg };
-  return { cases: out, districtAvg };
+  const availableYears = ["115", "114"];
+  _marketCacheByYear.set(normYear, { at: Date.now(), items: out, districtAvg, availableYears });
+  return { cases: out, districtAvg, year: normYear, availableYears };
 }
 
 /** 取得某座標周邊半徑內的雙北實登 3D 競品建案 */

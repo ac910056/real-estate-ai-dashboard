@@ -2,10 +2,11 @@
 
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { Compass, Layers, Play, RefreshCw, Sparkles, X } from "lucide-react";
+import { Compass, Layers, Maximize2, Minimize2, Play, RefreshCw, Sparkles, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  applyMapDimensionMode,
   beautifyCleanVectorStyle,
   buildLayeredBuildingFeatures,
   CLEAN_VECTOR_STYLE_URL,
@@ -98,7 +99,9 @@ export default function NeighborhoodMap3D({
   const maxFloor = project.max_floor ?? 18;
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const is3DRef = useRef<boolean>(true);
   const poiMarkersRef = useRef<maplibregl.Marker[]>([]);
   const compMarkersRef = useRef<maplibregl.Marker[]>([]);
   const mrtMarkersRef = useRef<maplibregl.Marker[]>([]);
@@ -110,6 +113,7 @@ export default function NeighborhoodMap3D({
   const [basemapIdx, setBasemapIdx] = useState(0);
   const [styleSeq, setStyleSeq] = useState(0);
   const [is3D, setIs3D] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [showCompCases, setShowCompCases] = useState(true);
   const [selectedPoi, setSelectedPoi] = useState<PoiItem | null>(null);
   const [routeSummary, setRouteSummary] = useState<{
@@ -232,8 +236,8 @@ export default function NeighborhoodMap3D({
         for (const c of coords) bounds.extend(c);
         map.fitBounds(bounds, {
           padding: { top: 90, bottom: 215, left: 56, right: 56 },
-          pitch: 56,
-          bearing: -16,
+          pitch: is3DRef.current ? 56 : 0,
+          bearing: is3DRef.current ? -16 : 0,
           duration: 850,
         });
 
@@ -433,6 +437,25 @@ export default function NeighborhoodMap3D({
           },
         });
       }
+      if (!map.getLayer("nb-2d-fill")) {
+        map.addLayer({
+          id: "nb-2d-fill",
+          type: "fill",
+          source: "nb-bodies",
+          layout: { visibility: is3DRef.current ? "none" : "visible" },
+          paint: {
+            "fill-color": ["get", "color"],
+            "fill-opacity": 0.55,
+            "fill-outline-color": ["get", "color"],
+          },
+        });
+      }
+      applyMapDimensionMode(
+        map,
+        is3DRef.current,
+        ["neighbors-extrusion", "nb-3d-body", "nb-3d-bands", "nb-3d-roof"],
+        ["nb-2d-fill"],
+      );
 
       // 4. 金黃白邊圓點步行導航路線圖層
       if (!map.getSource("walk-route")) {
@@ -731,7 +754,43 @@ export default function NeighborhoodMap3D({
     if (!map) return;
     const next = !is3D;
     setIs3D(next);
-    map.easeTo({ pitch: next ? 58 : 0, bearing: next ? -16 : 0, duration: 650 });
+    is3DRef.current = next;
+    applyMapDimensionMode(
+      map,
+      next,
+      ["neighbors-extrusion", "nb-3d-body", "nb-3d-bands", "nb-3d-roof"],
+      ["nb-2d-fill"],
+    );
+    if (next) {
+      map.dragRotate.enable();
+      map.touchPitch.enable();
+      map.easeTo({ pitch: 58, bearing: -16, duration: 600 });
+    } else {
+      map.dragRotate.disable();
+      map.touchPitch.disable();
+      map.easeTo({ pitch: 0, bearing: 0, duration: 480 });
+    }
+  };
+
+  const toggleFullscreen = async () => {
+    const el = stageRef.current;
+    if (!el) return;
+    if (!isFullscreen) {
+      setIsFullscreen(true);
+      try {
+        if (document.fullscreenEnabled && el.requestFullscreen) await el.requestFullscreen();
+      } catch {
+        // CSS fullscreen fallback
+      }
+    } else {
+      setIsFullscreen(false);
+      try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+      } catch {
+        // ignore
+      }
+    }
+    setTimeout(() => mapRef.current?.resize(), 120);
   };
 
   const clearRoute = () => {
@@ -752,19 +811,28 @@ export default function NeighborhoodMap3D({
   const activeStep = dayStories[dayStepIdx];
 
   return (
-    <div className="map-stage">
+    <div ref={stageRef} className={`map-stage${isFullscreen ? " is-fullscreen" : ""}`}>
       <div ref={containerRef} className="map-canvas" />
 
       {rainIntensity > 0 ? <div className="map-rain-overlay" /> : null}
 
       <div className="map-fab-col">
-        <button type="button" className="map-fab" onClick={toggle3D} title="切換 2D / 3D">
+        <button type="button" className="map-fab" onClick={toggle3D} title="切換純 2D / 3D">
           <Compass size={16} />
-          <span>{is3D ? "3D" : "2D"}</span>
+          <span>{is3D ? "3D" : "純2D"}</span>
         </button>
         <button type="button" className="map-fab" onClick={cycleBasemap} title="切換底圖">
           <Layers size={16} />
           <span>{BASEMAP_MODES[basemapIdx].label}</span>
+        </button>
+        <button
+          type="button"
+          className={`map-fab ${isFullscreen ? "active" : ""}`}
+          onClick={() => void toggleFullscreen()}
+          title="切換全螢幕地圖"
+        >
+          {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+          <span>{isFullscreen ? "退出" : "全螢幕"}</span>
         </button>
         {nearbyCases.length > 0 ? (
           <button

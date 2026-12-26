@@ -2,10 +2,21 @@
 
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { Compass, Footprints, Layers, Search, X } from "lucide-react";
+import {
+  Building2,
+  Compass,
+  Footprints,
+  Layers,
+  Maximize2,
+  Minimize2,
+  ReceiptText,
+  Search,
+  X,
+} from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  applyMapDimensionMode,
   beautifyCleanVectorStyle,
   buildLayeredBuildingFeatures,
   CLEAN_VECTOR_STYLE_URL,
@@ -24,6 +35,7 @@ import type { MarketCase3D } from "@/lib/types";
 type Props = {
   cases: MarketCase3D[];
   districtAvg: Record<string, number>;
+  availableYears?: string[];
 };
 
 type WalkRouteState = {
@@ -34,15 +46,57 @@ type WalkRouteState = {
   distanceM: number;
 };
 
-// 雙北重點重劃區多邊形（對標參考圖粉紅／藍線重劃區框與區均價浮標）
+type CaseDetailPayload = {
+  year: string;
+  basic: {
+    case_key: string;
+    district: string;
+    builder: string | null;
+    architect: string | null;
+    contractor: string | null;
+    site_area_ping: string | null;
+    floors: string | null;
+    total_units: string | null;
+    public_ratio: string | null;
+    completion_date: string | null;
+    license_no: string | null;
+    land_no: string | null;
+    structure: string | null;
+    zoning: string | null;
+    address: string | null;
+    geo_source_label: string;
+  };
+  summary: {
+    tx_count: number;
+    avg_unit_price: number | null;
+    min_unit_price: number | null;
+    max_unit_price: number | null;
+    avg_total_wan: number | null;
+    recent_date: string | null;
+  };
+  transactions: Array<{
+    tx_date: string;
+    floor: string;
+    total_floors: string;
+    area_ping: number | null;
+    total_price_wan: number | null;
+    net_unit_price: number | null;
+    layout: string;
+    unit_no: string;
+  }>;
+};
+
+// 雙北重點重劃區多邊形與快跳點
 const REDEV_ZONES: Array<{
   name: string;
+  short: string;
   district: string;
   center: [number, number];
   polygon: Array<[number, number]>;
 }> = [
   {
     name: "三重二重疏洪道",
+    short: "三重二重",
     district: "新北市三重區",
     center: [121.4745, 25.0545],
     polygon: [
@@ -55,6 +109,7 @@ const REDEV_ZONES: Array<{
   },
   {
     name: "新莊副都心・頭前",
+    short: "新莊副都心",
     district: "新北市新莊區",
     center: [121.4515, 25.0558],
     polygon: [
@@ -67,8 +122,9 @@ const REDEV_ZONES: Array<{
   },
   {
     name: "泰山塭仔圳重劃區",
+    short: "泰山塭仔圳",
     district: "新北市泰山區",
-    center: [121.434, 25.048],
+    center: [121.437, 25.046],
     polygon: [
       [121.4235, 25.037],
       [121.4435, 25.037],
@@ -79,6 +135,7 @@ const REDEV_ZONES: Array<{
   },
   {
     name: "板橋江翠北側",
+    short: "板橋江翠北",
     district: "新北市板橋區",
     center: [121.4645, 25.0345],
     polygon: [
@@ -91,6 +148,7 @@ const REDEV_ZONES: Array<{
   },
   {
     name: "新店央北重劃區",
+    short: "新店央北",
     district: "新北市新店區",
     center: [121.5295, 24.9785],
     polygon: [
@@ -103,6 +161,7 @@ const REDEV_ZONES: Array<{
   },
   {
     name: "土城暫緩重劃區",
+    short: "土城暫緩",
     district: "新北市土城區",
     center: [121.4465, 24.98],
     polygon: [
@@ -115,6 +174,7 @@ const REDEV_ZONES: Array<{
   },
   {
     name: "北士科重劃區",
+    short: "北士科",
     district: "台北市北投區",
     center: [121.511, 25.1055],
     polygon: [
@@ -127,6 +187,7 @@ const REDEV_ZONES: Array<{
   },
   {
     name: "林口新市鎮",
+    short: "林口新市鎮",
     district: "新北市林口區",
     center: [121.372, 25.074],
     polygon: [
@@ -138,6 +199,8 @@ const REDEV_ZONES: Array<{
     ],
   },
 ];
+
+const HOME_3D_LAYERS = ["market-3d-body", "market-3d-bands", "market-3d-roof"];
 
 function haversineM(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371000;
@@ -152,8 +215,7 @@ function haversineM(lat1: number, lon1: number, lat2: number, lon2: number): num
 }
 
 function makeBuildingRing(c: MarketCase3D): Array<[number, number]> {
-  // 採修長方塔比例（對標參考圖 1 現代高層玻璃大樓，避免大塊扁盒子）
-  const r = Math.min(Math.max(18 + Math.sqrt(Math.max(c.tx_count, 1)) * 0.85, 18), 26);
+  const r = Math.min(Math.max(18 + Math.sqrt(Math.max(c.tx_count, 1)) * 0.75, 18), 25);
   const dLat = r / 111320;
   const dLon = r / (111320 * Math.max(Math.cos((c.lat * Math.PI) / 180), 0.5));
   return [
@@ -166,9 +228,9 @@ function makeBuildingRing(c: MarketCase3D): Array<[number, number]> {
 }
 
 function tierColor(tier: MarketCase3D["price_tier"]): string {
-  if (tier === "high") return "#EB6E5D"; // 珊瑚紅（高於區均價）
-  if (tier === "low") return "#44B987"; // 翡翠綠（低於區均價）
-  return "#8699AC"; // 銀灰（無近期預售實登）
+  if (tier === "high") return "#EB6E5D";
+  if (tier === "low") return "#44B987";
+  return "#8699AC";
 }
 
 const BASEMAP_MODES = [
@@ -177,8 +239,13 @@ const BASEMAP_MODES = [
   { id: "sat", label: "衛星航照" },
 ] as const;
 
-export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
+export default function HomeMarketMap3D({
+  cases: initialCases,
+  districtAvg: initialDistrictAvg,
+  availableYears = ["115", "114"],
+}: Props) {
   const router = useRouter();
+  const wrapRef = useRef<HTMLElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const badgeMarkersRef = useRef<maplibregl.Marker[]>([]);
@@ -186,14 +253,90 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
   const mrtMarkersRef = useRef<maplibregl.Marker[]>([]);
   const walkerMarkerRef = useRef<maplibregl.Marker | null>(null);
   const walkerRafRef = useRef<number>(0);
+  const is3DRef = useRef<boolean>(true);
+  const casesRef = useRef<MarketCase3D[]>(initialCases);
   const activeCaseRef = useRef<MarketCase3D | null>(null);
+
+  const [cases, setCases] = useState<MarketCase3D[]>(initialCases);
+  const [districtAvg, setDistrictAvg] = useState<Record<string, number>>(initialDistrictAvg);
+  const [selectedYear, setSelectedYear] = useState<string>("all");
+  const [loadingYear, setLoadingYear] = useState<boolean>(false);
 
   const [selectedDist, setSelectedDist] = useState<string>("全部雙北");
   const [keyword, setKeyword] = useState("");
   const [is3D, setIs3D] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [basemapIdx, setBasemapIdx] = useState(0);
   const [styleSeq, setStyleSeq] = useState(0);
   const [walkRoute, setWalkRoute] = useState<WalkRouteState | null>(null);
+
+  // 左側建案基本資料＋實價登錄抽屜狀態
+  const [drawerCase, setDrawerCase] = useState<MarketCase3D | null>(null);
+  const [drawerTab, setDrawerTab] = useState<"lvr" | "basic">("lvr");
+  const [drawerDetail, setDrawerDetail] = useState<CaseDetailPayload | null>(null);
+  const [drawerLoading, setDrawerLoading] = useState<boolean>(false);
+
+  useEffect(() => {
+    casesRef.current = cases;
+  }, [cases]);
+
+  useEffect(() => {
+    is3DRef.current = is3D;
+  }, [is3D]);
+
+  // 切換年份（全部 / 115年 / 114年）
+  const handleYearChange = useCallback(
+    async (yr: string) => {
+      if (yr === selectedYear) return;
+      setSelectedYear(yr);
+      setLoadingYear(true);
+      try {
+        const res = await fetch(`/api/market?year=${encodeURIComponent(yr)}`);
+        if (res.ok) {
+          const data = (await res.json()) as {
+            cases: MarketCase3D[];
+            districtAvg: Record<string, number>;
+          };
+          setCases(data.cases);
+          setDistrictAvg(data.districtAvg);
+          if (activeCaseRef.current) {
+            const refreshed = data.cases.find((x) => x.case_key === activeCaseRef.current?.case_key);
+            if (refreshed) {
+              activeCaseRef.current = refreshed;
+              setDrawerCase(refreshed);
+            }
+          }
+        }
+      } finally {
+        setLoadingYear(false);
+      }
+    },
+    [selectedYear],
+  );
+
+  // 當抽屜開啟或年份切換時，同步載入該建案基本資料＋該年度實價登錄明細
+  useEffect(() => {
+    if (!drawerCase) {
+      setDrawerDetail(null);
+      return;
+    }
+    let cancelled = false;
+    setDrawerLoading(true);
+    fetch(
+      `/api/case-detail?caseKey=${encodeURIComponent(drawerCase.case_key)}&year=${encodeURIComponent(selectedYear)}`,
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: CaseDetailPayload | null) => {
+        if (!cancelled && data) setDrawerDetail(data);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setDrawerLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [drawerCase?.case_key, selectedYear]);
 
   const districts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -223,6 +366,11 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
     });
   }, [cases, selectedDist, keyword]);
 
+  const totalTxInView = useMemo(
+    () => filteredCases.reduce((sum, c) => sum + c.tx_count, 0),
+    [filteredCases],
+  );
+
   const clearWalkRoute = useCallback(() => {
     cancelAnimationFrame(walkerRafRef.current);
     walkerMarkerRef.current?.remove();
@@ -236,10 +384,7 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
     dotSrc?.setData({ type: "FeatureCollection", features: [] });
   }, []);
 
-  /**
-   * 點選任一捷運站（或在建案 Popup 點「看最近捷運步行路線」）時：
-   * 沿真實馬路呼叫 /api/poi?mode=route，動態逐步繪製「金黃白邊圓點步行路線示意」＋移動行人標記！
-   */
+  /** 真實行人路網（可直穿辰光橋／人行步道／斑馬線）繪製金黃白邊圓點步行路線 */
   const drawWalkRouteBetween = useCallback(
     async (originCase: MarketCase3D, station: MrtStation) => {
       const map = mapRef.current;
@@ -266,8 +411,8 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
               ];
         const distM =
           data.distanceM ??
-          Math.round(haversineM(originCase.lat, originCase.lon, station.lat, station.lon) * 1.22);
-        const walkMin = data.walkMin ?? Math.max(1, Math.round(distM / 72));
+          Math.round(haversineM(originCase.lat, originCase.lon, station.lat, station.lon) * 1.18);
+        const walkMin = data.walkMin ?? Math.max(1, Math.round(distM / 74));
 
         setWalkRoute({
           caseKey: originCase.case_key,
@@ -277,13 +422,12 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
           distanceM: distM,
         });
 
-        // 沿路線平均採樣圓點（做出影片裡白邊金黃圓點虛線效果！）
         const sampledDots: Array<[number, number]> = [];
         for (let i = 0; i < coords.length - 1; i++) {
           const [x1, y1] = coords[i];
           const [x2, y2] = coords[i + 1];
           const segM = haversineM(y1, x1, y2, x2);
-          const steps = Math.max(1, Math.ceil(segM / 28));
+          const steps = Math.max(1, Math.ceil(segM / 26));
           for (let s = 0; s < steps; s++) {
             const t = s / steps;
             sampledDots.push([x1 + (x2 - x1) * t, y1 + (y2 - y1) * t]);
@@ -296,14 +440,14 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
 
         const bounds = new maplibregl.LngLatBounds();
         for (const p of coords) bounds.extend(p);
+        const leftPad = activeCaseRef.current ? 380 : 72;
         map.fitBounds(bounds, {
-          padding: { top: 96, bottom: 96, left: 72, right: 72 },
-          pitch: 56,
-          bearing: -16,
+          padding: { top: 96, bottom: 96, left: leftPad, right: 72 },
+          pitch: is3DRef.current ? 56 : 0,
+          bearing: is3DRef.current ? -16 : 0,
           duration: 850,
         });
 
-        // 建立沿步行路線走動的行人標記
         walkerMarkerRef.current?.remove();
         const wEl = document.createElement("div");
         wEl.className = "walk-live-pill";
@@ -312,11 +456,10 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
           .setLngLat(coords[0])
           .addTo(map);
 
-        // 逐步延伸路線動畫（0.8 秒畫完 + 之後行人沿路徑往返示範）
         const t0 = performance.now();
         const animate = (now: number) => {
           const dt = (now - t0) / 1000;
-          const drawPct = Math.min(1, dt / 0.85);
+          const drawPct = Math.min(1, dt / 0.8);
           const dotCount = Math.max(2, Math.floor(sampledDots.length * drawPct));
           const partialDots = sampledDots.slice(0, dotCount);
 
@@ -342,33 +485,38 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
         };
         walkerRafRef.current = requestAnimationFrame(animate);
       } catch {
-        // fallback ignored
+        // ignore
       }
     },
     [],
   );
 
-  const findNearestStation = useCallback((c: MarketCase3D): MrtStation => {
-    let best = TAIPEI_MRT_STATIONS[0];
-    let bestD = Infinity;
-    for (const s of TAIPEI_MRT_STATIONS) {
-      const d = haversineM(c.lat, c.lon, s.lat, s.lon);
-      if (d < bestD) {
-        bestD = d;
-        best = s;
-      }
+  const findNearestStations = useCallback((c: MarketCase3D, count = 2): Array<{ st: MrtStation; distM: number }> => {
+    // 同名轉乘站保留最近一條線或各線去重
+    const sorted = TAIPEI_MRT_STATIONS.map((st) => ({
+      st,
+      distM: Math.round(haversineM(c.lat, c.lon, st.lat, st.lon)),
+    })).sort((a, b) => a.distM - b.distM);
+
+    const out: Array<{ st: MrtStation; distM: number }> = [];
+    const seen = new Set<string>();
+    for (const item of sorted) {
+      const k = `${item.st.code}_${item.st.name}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(item);
+      if (out.length >= count) break;
     }
-    return best;
+    return out;
   }, []);
 
   const findNearestCaseToStation = useCallback(
     (s: MrtStation): MarketCase3D | null => {
       const pool = filteredCases.length > 0 ? filteredCases : cases;
       if (pool.length === 0) return null;
-      // 若使用者剛點過某個距離 2.5km 內的建案，優先從該建案出發；否則選離該捷運站最近的有實登建案
       if (activeCaseRef.current) {
         const dCur = haversineM(activeCaseRef.current.lat, activeCaseRef.current.lon, s.lat, s.lon);
-        if (dCur <= 2500) return activeCaseRef.current;
+        if (dCur <= 2800) return activeCaseRef.current;
       }
       let best: MarketCase3D | null = null;
       let bestScore = Infinity;
@@ -385,79 +533,26 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
     [cases, filteredCases],
   );
 
-  const openCasePopup = useCallback(
-    (map: maplibregl.Map, c: MarketCase3D) => {
-      activeCaseRef.current = c;
-      const col = tierColor(c.price_tier);
-      const nearestMrt = findNearestStation(c);
-      const approxM = Math.round(haversineM(c.lat, c.lon, nearestMrt.lat, nearestMrt.lon) * 1.2);
-      const approxMin = Math.max(1, Math.round(approxM / 72));
+  const selectCaseOnMap = useCallback((map: maplibregl.Map, c: MarketCase3D) => {
+    activeCaseRef.current = c;
+    setDrawerCase(c);
+    map.flyTo({
+      center: [c.lon, c.lat],
+      zoom: Math.max(map.getZoom(), 15.5),
+      pitch: is3DRef.current ? 60 : 0,
+      bearing: is3DRef.current ? -18 : 0,
+      padding: { left: 320, right: 20, top: 20, bottom: 20 },
+      duration: 720,
+    });
+  }, []);
 
-      const diffText =
-        c.avg_unit_price && c.district_avg_price
-          ? (() => {
-              const diff = Number((c.avg_unit_price - c.district_avg_price).toFixed(1));
-              return diff >= 0
-                ? `<span style="color:#d9483b;font-weight:700;">高於區均價 +${diff} 萬</span>`
-                : `<span style="color:#2b996b;font-weight:700;">低於區均價 ${diff} 萬</span>`;
-            })()
-          : `<span style="color:#64748b;">新預售案 / 行情待更新</span>`;
-
-      const wrap = document.createElement("div");
-      wrap.style.cssText = "font-family:'Noto Sans TC',sans-serif;min-width:236px;color:#0f172a;";
-      wrap.innerHTML = `
-        <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;">
-          <span style="width:10px;height:10px;border-radius:3px;background:${col};display:inline-block;"></span>
-          <strong style="font-size:15px;">${c.case_key}</strong>
-        </div>
-        <div style="font-size:11.5px;color:#64748b;margin-bottom:8px;">${c.district} · ${diffText}</div>
-        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:8px;">
-          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:5px;text-align:center;">
-            <div style="font-size:10px;color:#64748b;">實登均價</div>
-            <div style="font-size:13px;font-weight:800;color:${col};">${c.avg_unit_price ? `${c.avg_unit_price}萬` : "待更新"}</div>
-          </div>
-          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:5px;text-align:center;">
-            <div style="font-size:10px;color:#64748b;">真實樓高</div>
-            <div style="font-size:13px;font-weight:800;color:#1e3a5f;">${c.floors}F</div>
-          </div>
-          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:5px;text-align:center;">
-            <div style="font-size:10px;color:#64748b;">實登筆數</div>
-            <div style="font-size:13px;font-weight:800;color:#1e3a5f;">${c.tx_count}筆</div>
-          </div>
-        </div>
-        <div style="font-size:11px;color:#475569;margin-bottom:8px;">
-          🚇 最近捷運：<b>${nearestMrt.line} ${nearestMrt.name}</b>（約走 ${approxMin} 分）
-        </div>
-        <div style="display:flex;gap:6px;">
-          <button type="button" data-act="walk" style="flex:1;border:1px solid #f59e0b;background:#fffbeb;color:#92400e;padding:7px 8px;border-radius:8px;font-size:12px;font-weight:800;cursor:pointer;">
-            🚶 步行至捷運
-          </button>
-          <a href="/view/${encodeURIComponent(c.case_key)}" style="flex:1.15;text-align:center;text-decoration:none;background:linear-gradient(135deg,#1e3a5f,#0f172a);color:#fff;padding:7px 8px;border-radius:8px;font-size:12px;font-weight:800;">
-            🏠 3D 賞屋 →
-          </a>
-        </div>
-      `;
-      const walkBtn = wrap.querySelector('[data-act="walk"]');
-      walkBtn?.addEventListener("click", () => {
-        void drawWalkRouteBetween(c, nearestMrt);
-      });
-
-      new maplibregl.Popup({ offset: 18, maxWidth: "305px" })
-        .setLngLat([c.lon, c.lat])
-        .setDOMContent(wrap)
-        .addTo(map);
-    },
-    [drawWalkRouteBetween, findNearestStation],
-  );
-
-  // 安裝所有自訂圖層（重劃區 + 雙北捷運彩線 + 3D 三層紅綠大樓 + 金黃圓點步行路線）
   const attachOverlayLayers = useCallback(
     (map: maplibregl.Map, mode: (typeof BASEMAP_MODES)[number]["id"]) => {
       if (mode === "vector") {
         beautifyCleanVectorStyle(map);
       }
 
-      // 1. 重劃區區塊
+      // 1. 重劃區
       const zoneFeats = REDEV_ZONES.map((z) => ({
         type: "Feature" as const,
         properties: { name: z.name, avg: districtAvg[z.district] ?? null },
@@ -486,7 +581,6 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
         });
       }
 
-      // 重劃區均價浮標（拉遠 zoom < 13.7 時顯示，近看自動收起不搶 3D 大樓風采）
       zoneMarkersRef.current.forEach((m) => m.remove());
       zoneMarkersRef.current = [];
       for (const z of REDEV_ZONES) {
@@ -495,7 +589,13 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
         el.className = "redev-zone-badge";
         el.innerHTML = `${z.name}${avg ? ` <b>${avg.toFixed(1)}</b> <small>萬/坪</small>` : ""}`;
         el.onclick = () => {
-          map.flyTo({ center: z.center, zoom: 15.0, pitch: 60, bearing: -18, duration: 900 });
+          map.flyTo({
+            center: z.center,
+            zoom: 15.0,
+            pitch: is3DRef.current ? 60 : 0,
+            bearing: is3DRef.current ? -18 : 0,
+            duration: 900,
+          });
         };
         const mk = new maplibregl.Marker({ element: el, anchor: "bottom" })
           .setLngLat(z.center)
@@ -503,7 +603,7 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
         zoneMarkersRef.current.push(mk);
       }
 
-      // 2. 雙北完整 8 條捷運彩線 + 車站小圓點
+      // 2. 精準校準的雙北 8 條捷運彩線 + 車站圓點
       if (!map.getSource("mrt-lines")) {
         map.addSource("mrt-lines", { type: "geojson", data: buildMrtLinesGeoJson() });
       }
@@ -540,7 +640,7 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
         });
       }
 
-      // 3. 金黃白邊圓點步行路線示意圖層（點擊捷運站立刻呈現！）
+      // 3. 金黃白邊圓點真實行人步行路線
       if (!map.getSource("home-walk-line")) {
         map.addSource("home-walk-line", {
           type: "geojson",
@@ -587,7 +687,7 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
         });
       }
 
-      // 4. 真正 100% 清晰可見的 3D 三層玻璃立體大樓（主體 + 白色玻璃腰帶 + 頂冠）
+      // 4. 三層 3D 玻璃立體大樓（3D 模式顯示）+ 純 2D 平面基地色塊與圓點（2D 模式顯示）
       if (!map.getSource("market-bodies")) {
         map.addSource("market-bodies", {
           type: "geojson",
@@ -613,11 +713,25 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
         });
       }
 
+      if (!map.getLayer("market-2d-fill")) {
+        map.addLayer({
+          id: "market-2d-fill",
+          type: "fill",
+          source: "market-bodies",
+          layout: { visibility: is3DRef.current ? "none" : "visible" },
+          paint: {
+            "fill-color": ["get", "color"],
+            "fill-opacity": 0.42,
+            "fill-outline-color": ["get", "color"],
+          },
+        });
+      }
       if (!map.getLayer("market-3d-body")) {
         map.addLayer({
           id: "market-3d-body",
           type: "fill-extrusion",
           source: "market-bodies",
+          layout: { visibility: is3DRef.current ? "visible" : "none" },
           paint: {
             "fill-extrusion-color": ["get", "color"],
             "fill-extrusion-height": ["get", "height_m"],
@@ -633,6 +747,7 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
           type: "fill-extrusion",
           source: "market-bands",
           minzoom: 13.4,
+          layout: { visibility: is3DRef.current ? "visible" : "none" },
           paint: {
             "fill-extrusion-color": "#FFFFFF",
             "fill-extrusion-base": ["get", "base_m"],
@@ -647,11 +762,28 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
           type: "fill-extrusion",
           source: "market-roofs",
           minzoom: 13.2,
+          layout: { visibility: is3DRef.current ? "visible" : "none" },
           paint: {
             "fill-extrusion-color": "#F8FAFC",
             "fill-extrusion-base": ["get", "base_m"],
             "fill-extrusion-height": ["get", "height_m"],
             "fill-extrusion-opacity": 0.78,
+          },
+        });
+      }
+      // 2D 模式下全程清晰顯示圓點；3D 模式下只在拉遠總覽顯示圓點
+      if (!map.getLayer("market-dots-2d")) {
+        map.addLayer({
+          id: "market-dots-2d",
+          type: "circle",
+          source: "market-pts",
+          layout: { visibility: is3DRef.current ? "none" : "visible" },
+          paint: {
+            "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 4.5, 14, 7, 16, 9],
+            "circle-color": ["get", "color"],
+            "circle-stroke-color": "#ffffff",
+            "circle-stroke-width": 2.2,
+            "circle-opacity": 0.96,
           },
         });
       }
@@ -661,6 +793,7 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
           type: "circle",
           source: "market-pts",
           maxzoom: 13.1,
+          layout: { visibility: is3DRef.current ? "visible" : "none" },
           paint: {
             "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 4.5, 13, 6.5],
             "circle-color": ["get", "color"],
@@ -671,12 +804,13 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
         });
       }
 
+      applyMapDimensionMode(map, is3DRef.current, HOME_3D_LAYERS, ["market-2d-fill", "market-dots-2d"]);
       setStyleSeq((n) => n + 1);
     },
     [districtAvg],
   );
 
-  // 初始化 MapLibre GL 3D 向量大地圖
+  // 初始化地圖
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     ensureMapLibreWorker();
@@ -684,7 +818,7 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: CLEAN_VECTOR_STYLE_URL,
-      center: [121.4745, 25.0545], // 開頁直擊三重二重疏洪道・新莊副都心 3D 紅綠大樓群
+      center: [121.4745, 25.0545],
       zoom: 14.35,
       pitch: 60,
       bearing: -18,
@@ -703,32 +837,18 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
     map.once("style.load", onInitialReady);
     map.once("load", onInitialReady);
 
-    map.on("click", "market-3d-body", (e) => {
+    const onCaseLayerClick = (e: maplibregl.MapLayerMouseEvent) => {
       const feat = e.features?.[0];
       if (!feat) return;
       const ck = String(feat.properties?.case_key ?? "");
-      const hit = cases.find((x) => x.case_key === ck);
-      if (hit) {
-        map.flyTo({
-          center: [hit.lon, hit.lat],
-          zoom: Math.max(map.getZoom(), 15.6),
-          pitch: 62,
-          duration: 700,
-        });
-        openCasePopup(map, hit);
-      }
-    });
+      const hit = casesRef.current.find((x) => x.case_key === ck);
+      if (hit) selectCaseOnMap(map, hit);
+    };
 
-    map.on("click", "market-dots", (e) => {
-      const feat = e.features?.[0];
-      if (!feat) return;
-      const ck = String(feat.properties?.case_key ?? "");
-      const hit = cases.find((x) => x.case_key === ck);
-      if (hit) {
-        map.flyTo({ center: [hit.lon, hit.lat], zoom: 15.5, pitch: 60, duration: 750 });
-        openCasePopup(map, hit);
-      }
-    });
+    map.on("click", "market-3d-body", onCaseLayerClick);
+    map.on("click", "market-2d-fill", onCaseLayerClick);
+    map.on("click", "market-dots", onCaseLayerClick);
+    map.on("click", "market-dots-2d", onCaseLayerClick);
 
     map.on("click", "mrt-stations-dot", (e) => {
       const feat = e.features?.[0];
@@ -740,14 +860,16 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
       if (origin) void drawWalkRouteBetween(origin, st);
     });
 
-    ["market-3d-body", "market-dots", "mrt-stations-dot"].forEach((lid) => {
-      map.on("mouseenter", lid, () => {
-        map.getCanvas().style.cursor = "pointer";
-      });
-      map.on("mouseleave", lid, () => {
-        map.getCanvas().style.cursor = "";
-      });
-    });
+    ["market-3d-body", "market-2d-fill", "market-dots", "market-dots-2d", "mrt-stations-dot"].forEach(
+      (lid) => {
+        map.on("mouseenter", lid, () => {
+          map.getCanvas().style.cursor = "pointer";
+        });
+        map.on("mouseleave", lid, () => {
+          map.getCanvas().style.cursor = "";
+        });
+      },
+    );
 
     mapRef.current = map;
     return () => {
@@ -762,7 +884,17 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 寫入 1,485 棟三層 3D 玻璃大樓 + 動態渲染視窗內紅綠價格牌與可點擊捷運站膠囊
+  // 同步年份更新時的重劃區均價文字
+  useEffect(() => {
+    zoneMarkersRef.current.forEach((mk, idx) => {
+      const z = REDEV_ZONES[idx];
+      if (!z) return;
+      const avg = districtAvg[z.district];
+      mk.getElement().innerHTML = `${z.name}${avg ? ` <b>${avg.toFixed(1)}</b> <small>萬/坪</small>` : ""}`;
+    });
+  }, [districtAvg]);
+
+  // 更新 3D / 2D 建案資料與智慧防重疊價格牌 + 可點擊捷運站牌
   useEffect(() => {
     const map = mapRef.current;
     if (!map || styleSeq === 0) return;
@@ -799,62 +931,68 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
       const z = map.getZoom();
       const bounds = map.getBounds();
 
-      // 重劃區均價標記只在拉遠總覽顯示，拉近看 3D 大樓時收起避免遮擋
       const showZones = z < 13.85;
       zoneMarkersRef.current.forEach((mk) => {
         mk.getElement().style.display = showZones ? "inline-flex" : "none";
       });
 
-      // 1) 視窗內紅／綠／灰圓角行情價格牌（帶樓頂空心圓點 ○）
+      // 1) 視窗內紅／綠／灰行情價格牌（加螢幕座標避讓防重疊！）
       badgeMarkersRef.current.forEach((m) => m.remove());
       badgeMarkersRef.current = [];
       if (z >= 12.6 || filteredCases.length <= 20) {
-        const inView = filteredCases
-          .filter((c) => bounds.contains([c.lon, c.lat]))
-          .slice(0, z >= 14.4 ? 22 : 14);
-        for (const c of inView) {
+        const activeKey = activeCaseRef.current?.case_key;
+        const candidates = filteredCases.filter((c) => bounds.contains([c.lon, c.lat]));
+        // 若有選中建案永遠排第一
+        if (activeKey) {
+          candidates.sort((a, b) =>
+            a.case_key === activeKey ? -1 : b.case_key === activeKey ? 1 : 0,
+          );
+        }
+
+        const placed: Array<{ x: number; y: number }> = [];
+        const maxBadges = z >= 14.6 ? 26 : 16;
+
+        for (const c of candidates) {
+          if (placed.length >= maxBadges) break;
+          const pt = map.project([c.lon, c.lat]);
+          const isSelected = c.case_key === activeKey;
+          const collides =
+            !isSelected &&
+            placed.some((p) => Math.abs(p.x - pt.x) < 126 && Math.abs(p.y - pt.y) < 30);
+          if (collides) continue;
+          placed.push({ x: pt.x, y: pt.y });
+
           const el = document.createElement("button");
           el.type = "button";
-          el.className = `mkt-badge mkt-${c.price_tier}`;
+          el.className = `mkt-badge mkt-${c.price_tier}${isSelected ? " is-active" : ""}`;
           el.innerHTML = c.avg_unit_price
-            ? `<div class="mkt-badge-pill"><span>${c.case_key}</span><b>${c.avg_unit_price.toFixed(1)}</b><small>萬/坪</small></div><i class="mkt-badge-dot"></i>`
-            : `<div class="mkt-badge-pill"><span>${c.case_key}</span><small>新預售案</small></div><i class="mkt-badge-dot"></i>`;
+            ? `<div class="mkt-badge-pill"><span>${c.case_key}</span><b>${c.avg_unit_price.toFixed(1)}</b><small>萬</small></div><i class="mkt-badge-dot"></i>`
+            : `<div class="mkt-badge-pill"><span>${c.case_key}</span><small>${c.floors}F</small></div><i class="mkt-badge-dot"></i>`;
           el.onclick = (ev) => {
             ev.stopPropagation();
-            if (map.getZoom() >= 15.6 && activeCaseRef.current?.case_key === c.case_key) {
-              router.push(`/view/${encodeURIComponent(c.case_key)}`);
-            } else {
-              map.flyTo({
-                center: [c.lon, c.lat],
-                zoom: Math.max(map.getZoom(), 15.6),
-                pitch: 62,
-                bearing: -18,
-                duration: 750,
-              });
-              openCasePopup(map, c);
-            }
+            selectCaseOnMap(map, c);
           };
-          const mk = new maplibregl.Marker({ element: el, anchor: "bottom", offset: [0, -14] })
+          const mk = new maplibregl.Marker({ element: el, anchor: "bottom", offset: [0, -12] })
             .setLngLat([c.lon, c.lat])
             .addTo(map);
           badgeMarkersRef.current.push(mk);
         }
       }
 
-      // 2) 視窗內可點擊彩色捷運站牌（像參考圖的 🚇 A2 三重 — 點一下馬上畫出走路路線示意！）
+      // 2) 精準校準的彩色捷運站牌（點擊即畫出真實行人步行路線！）
       mrtMarkersRef.current.forEach((m) => m.remove());
       mrtMarkersRef.current = [];
-      if (z >= 12.8) {
+      if (z >= 12.6) {
         const visibleMrts = TAIPEI_MRT_STATIONS.filter((s) =>
           bounds.contains([s.lon, s.lat]),
-        ).slice(0, 14);
+        ).slice(0, 16);
         for (const st of visibleMrts) {
           const el = document.createElement("button");
           el.type = "button";
           el.className = "mrt-station-pill";
           el.style.borderColor = st.lineColor;
           el.innerHTML = `<span class="mrt-code" style="background:${st.lineColor}">${st.code}</span><span>${st.name.replace(/站$/, "")}</span>`;
-          el.title = `點擊查看步行至「${st.line} ${st.name}」路線示意`;
+          el.title = `點擊查看真實行人步行至「${st.line} ${st.name}」路線`;
           el.onclick = (ev) => {
             ev.stopPropagation();
             const origin = findNearestCaseToStation(st);
@@ -871,20 +1009,26 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
     syncViewportOverlays();
     map.on("moveend", syncViewportOverlays);
 
-    // 篩選行政區或搜尋建案時自動飛過去
     if ((selectedDist !== "全部雙北" || keyword.trim().length >= 2) && filteredCases.length > 0) {
       if (filteredCases.length === 1) {
         map.flyTo({
           center: [filteredCases[0].lon, filteredCases[0].lat],
           zoom: 15.8,
-          pitch: 62,
-          duration: 850,
+          pitch: is3DRef.current ? 60 : 0,
+          bearing: is3DRef.current ? -18 : 0,
+          duration: 820,
         });
       } else {
         const top = filteredCases.slice(0, 15);
         const avgLon = top.reduce((s, x) => s + x.lon, 0) / top.length;
         const avgLat = top.reduce((s, x) => s + x.lat, 0) / top.length;
-        map.flyTo({ center: [avgLon, avgLat], zoom: 14.3, pitch: 60, duration: 850 });
+        map.flyTo({
+          center: [avgLon, avgLat],
+          zoom: 14.3,
+          pitch: is3DRef.current ? 60 : 0,
+          bearing: is3DRef.current ? -18 : 0,
+          duration: 820,
+        });
       }
     }
 
@@ -896,19 +1040,78 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
     filteredCases,
     selectedDist,
     keyword,
-    router,
-    openCasePopup,
+    drawerCase?.case_key,
+    selectCaseOnMap,
     findNearestCaseToStation,
     drawWalkRouteBetween,
   ]);
 
+  // 切換「真正純 2D（零 3D 感、鎖定俯視）」vs「3D 建築立體視角」
   const toggle3D = () => {
     const map = mapRef.current;
     if (!map) return;
     const next = !is3D;
     setIs3D(next);
-    map.easeTo({ pitch: next ? 60 : 0, bearing: next ? -18 : 0, duration: 650 });
+    is3DRef.current = next;
+
+    applyMapDimensionMode(map, next, HOME_3D_LAYERS, ["market-2d-fill", "market-dots-2d"]);
+    if (next) {
+      if (map.getLayer("market-dots")) map.setLayoutProperty("market-dots", "visibility", "visible");
+      map.dragRotate.enable();
+      map.touchPitch.enable();
+      map.easeTo({ pitch: 60, bearing: -18, duration: 600 });
+    } else {
+      if (map.getLayer("market-dots")) map.setLayoutProperty("market-dots", "visibility", "none");
+      map.dragRotate.disable();
+      map.touchPitch.disable();
+      map.easeTo({ pitch: 0, bearing: 0, duration: 480 });
+    }
   };
+
+  // 全螢幕切換（原生 Fullscreen API + CSS 滿版雙重支援）
+  const toggleFullscreen = useCallback(async () => {
+    const el = wrapRef.current;
+    if (!el) return;
+    if (!isFullscreen) {
+      setIsFullscreen(true);
+      try {
+        if (document.fullscreenEnabled && el.requestFullscreen) {
+          await el.requestFullscreen();
+        }
+      } catch {
+        // fallback CSS fullscreen
+      }
+    } else {
+      setIsFullscreen(false);
+      try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+      } catch {
+        // ignore
+      }
+    }
+    setTimeout(() => mapRef.current?.resize(), 120);
+  }, [isFullscreen]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setIsFullscreen(false);
+      }
+      setTimeout(() => mapRef.current?.resize(), 120);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && isFullscreen && !document.fullscreenElement) {
+        setIsFullscreen(false);
+        setTimeout(() => mapRef.current?.resize(), 120);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFsChange);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isFullscreen]);
 
   const cycleBasemap = () => {
     const map = mapRef.current;
@@ -929,18 +1132,26 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
     map.setStyle(targetStyle);
   };
 
+  const drawerNearestMrts = useMemo(
+    () => (drawerCase ? findNearestStations(drawerCase, 2) : []),
+    [drawerCase, findNearestStations],
+  );
+
+  const yearLabel = selectedYear === "all" ? "114–115年全部" : `民國 ${selectedYear} 年`;
+
   return (
-    <section className="home-map-wrap">
+    <section ref={wrapRef} className={`home-map-wrap${isFullscreen ? " is-fullscreen" : ""}`}>
       <div className="home-map-toolbar">
         <div className="home-map-search">
           <Search size={15} />
           <input
             type="text"
-            placeholder="搜尋雙北建案名稱或行政區（如：義泰信、新濠漾、三重）"
+            placeholder="搜尋雙北建案或行政區（如：義泰信、都廳大院、三重）"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
           />
         </div>
+
         <select
           className="home-map-select"
           value={selectedDist}
@@ -953,28 +1164,307 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
             </option>
           ))}
         </select>
-        <div className="home-map-count">
-          已建置 <b>{filteredCases.length}</b> 棟 3D 實登大樓 · 點任一捷運站看步行路線
+
+        {/* 年份篩選（按年選：全部 / 115年 / 114年） */}
+        <div className="year-pills" role="group" aria-label="實登年份篩選">
+          <button
+            type="button"
+            className={selectedYear === "all" ? "active" : ""}
+            onClick={() => void handleYearChange("all")}
+          >
+            全部年份
+          </button>
+          {availableYears.map((yr) => (
+            <button
+              key={yr}
+              type="button"
+              className={selectedYear === yr ? "active" : ""}
+              onClick={() => void handleYearChange(yr)}
+            >
+              {yr}年
+            </button>
+          ))}
         </div>
+
+        <div className="home-map-count">
+          {loadingYear ? (
+            <span>年份統計更新中…</span>
+          ) : (
+            <>
+              <b>{filteredCases.length.toLocaleString()}</b> 案 · 實登{" "}
+              <b>{totalTxInView.toLocaleString()}</b> 筆
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* 重劃區一鍵快跳列 */}
+      <div className="redev-quickbar">
+        <span className="redev-quick-label">熱門重劃區：</span>
+        {REDEV_ZONES.map((z) => (
+          <button
+            key={z.name}
+            type="button"
+            className="redev-quick-btn"
+            onClick={() =>
+              mapRef.current?.flyTo({
+                center: z.center,
+                zoom: 15.0,
+                pitch: is3DRef.current ? 60 : 0,
+                bearing: is3DRef.current ? -18 : 0,
+                duration: 850,
+              })
+            }
+          >
+            {z.short}
+          </button>
+        ))}
       </div>
 
       <div className="home-map-stage">
         <div ref={containerRef} className="home-map-canvas" />
 
-        <div className="home-map-fabs">
-          <button type="button" onClick={toggle3D}>
+        {/* 左側滑出：建案基本資料 ＋ 實價登錄明細抽屜 */}
+        {drawerCase ? (
+          <aside className="case-drawer" aria-label="建案基本資料與實價登錄">
+            <div className="case-drawer-head">
+              <div>
+                <div className="case-drawer-title-row">
+                  <span
+                    className="case-drawer-dot"
+                    style={{ background: tierColor(drawerCase.price_tier) }}
+                  />
+                  <h3>{drawerCase.case_key}</h3>
+                </div>
+                <div className="case-drawer-sub">
+                  {drawerCase.district} ·{" "}
+                  {drawerDetail?.basic.geo_source_label ?? "精準地號座標定位"}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="case-drawer-close"
+                onClick={() => {
+                  setDrawerCase(null);
+                  activeCaseRef.current = null;
+                }}
+                aria-label="關閉建案資訊"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="case-drawer-kpis">
+              <div className="case-kpi">
+                <span>{yearLabel}均價</span>
+                <strong style={{ color: tierColor(drawerCase.price_tier) }}>
+                  {drawerCase.avg_unit_price ? `${drawerCase.avg_unit_price}萬` : "無交易"}
+                </strong>
+              </div>
+              <div className="case-kpi">
+                <span>實登筆數</span>
+                <strong>{drawerCase.tx_count} 筆</strong>
+              </div>
+              <div className="case-kpi">
+                <span>真實樓高</span>
+                <strong>{drawerCase.floors}F</strong>
+              </div>
+            </div>
+
+            {drawerCase.avg_unit_price && drawerCase.district_avg_price ? (
+              <div className="case-drawer-diff">
+                {(() => {
+                  const diff = Number(
+                    (drawerCase.avg_unit_price - drawerCase.district_avg_price).toFixed(1),
+                  );
+                  return diff >= 0 ? (
+                    <span className="diff-high">
+                      ▲ 高於{drawerCase.district.replace(/^新北市|^台北市/, "")}區均價（
+                      {drawerCase.district_avg_price}萬）+{diff} 萬/坪
+                    </span>
+                  ) : (
+                    <span className="diff-low">
+                      ▼ 低於{drawerCase.district.replace(/^新北市|^台北市/, "")}區均價（
+                      {drawerCase.district_avg_price}萬）{diff} 萬/坪
+                    </span>
+                  );
+                })()}
+              </div>
+            ) : null}
+
+            {/* 最近 2 座捷運站一鍵步行導航 */}
+            {drawerNearestMrts.length > 0 ? (
+              <div className="case-drawer-mrts">
+                {drawerNearestMrts.map(({ st, distM }) => (
+                  <button
+                    key={`${st.code}_${st.name}`}
+                    type="button"
+                    className="case-mrt-btn"
+                    onClick={() => void drawWalkRouteBetween(drawerCase, st)}
+                  >
+                    <span className="mrt-code" style={{ background: st.lineColor }}>
+                      {st.code}
+                    </span>
+                    <span className="case-mrt-name">{st.name}</span>
+                    <em>直線 {distM}m · 🚶看路線</em>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {/* 實價登錄 vs 基本資料 分頁 */}
+            <div className="case-drawer-tabs">
+              <button
+                type="button"
+                className={drawerTab === "lvr" ? "active" : ""}
+                onClick={() => setDrawerTab("lvr")}
+              >
+                <ReceiptText size={13} />
+                實價登錄 ({drawerDetail?.summary.tx_count ?? drawerCase.tx_count})
+              </button>
+              <button
+                type="button"
+                className={drawerTab === "basic" ? "active" : ""}
+                onClick={() => setDrawerTab("basic")}
+              >
+                <Building2 size={13} />
+                基本資料
+              </button>
+            </div>
+
+            <div className="case-drawer-body">
+              {drawerLoading ? (
+                <div className="case-drawer-empty">載入 {yearLabel} 實登與基本資料中…</div>
+              ) : drawerTab === "lvr" ? (
+                drawerDetail && drawerDetail.transactions.length > 0 ? (
+                  <>
+                    {drawerDetail.summary.min_unit_price && drawerDetail.summary.max_unit_price ? (
+                      <div className="case-lvr-range">
+                        單價區間：<b>{drawerDetail.summary.min_unit_price}</b> ～{" "}
+                        <b>{drawerDetail.summary.max_unit_price}</b> 萬/坪
+                        {drawerDetail.summary.avg_total_wan
+                          ? ` · 均總價 ${drawerDetail.summary.avg_total_wan.toLocaleString()} 萬`
+                          : ""}
+                      </div>
+                    ) : null}
+                    <div className="case-lvr-list">
+                      {drawerDetail.transactions.map((tx, idx) => (
+                        <div key={`${tx.tx_date}_${tx.floor}_${idx}`} className="case-lvr-row">
+                          <div className="case-lvr-main">
+                            <b>{tx.net_unit_price ? `${tx.net_unit_price} 萬/坪` : "—"}</b>
+                            <span>
+                              {tx.total_price_wan ? `${tx.total_price_wan.toLocaleString()}萬` : ""}
+                              {tx.area_ping ? ` · ${tx.area_ping}坪` : ""}
+                            </span>
+                          </div>
+                          <div className="case-lvr-meta">
+                            <span>
+                              {tx.tx_date} · {tx.floor}F
+                              {tx.total_floors ? `/${tx.total_floors}F` : ""}
+                            </span>
+                            {tx.layout ? <em>{tx.layout}</em> : null}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <div className="case-drawer-empty">
+                    此案於「{yearLabel}」尚無預售實價登錄成交，可切換上方年份查看。
+                  </div>
+                )
+              ) : (
+                <dl className="case-basic-grid">
+                  <div>
+                    <dt>建設公司</dt>
+                    <dd>{drawerDetail?.basic.builder ?? drawerCase.builder ?? "待補齊"}</dd>
+                  </div>
+                  <div>
+                    <dt>基地面積</dt>
+                    <dd>
+                      {drawerDetail?.basic.site_area_ping
+                        ? `${drawerDetail.basic.site_area_ping} 坪`
+                        : "待補齊"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>樓層規劃</dt>
+                    <dd>{drawerDetail?.basic.floors ?? `${drawerCase.floors}F`}</dd>
+                  </div>
+                  <div>
+                    <dt>總戶數</dt>
+                    <dd>
+                      {drawerDetail?.basic.total_units ?? drawerCase.total_units
+                        ? `${drawerDetail?.basic.total_units ?? drawerCase.total_units} 戶`
+                        : "待補齊"}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>公設比</dt>
+                    <dd>{drawerDetail?.basic.public_ratio ?? "待補齊"}</dd>
+                  </div>
+                  <div>
+                    <dt>建築設計</dt>
+                    <dd>{drawerDetail?.basic.architect ?? "待補齊"}</dd>
+                  </div>
+                  <div>
+                    <dt>營造公司</dt>
+                    <dd>{drawerDetail?.basic.contractor ?? "待補齊"}</dd>
+                  </div>
+                  <div>
+                    <dt>建照號碼</dt>
+                    <dd>{drawerDetail?.basic.license_no ?? "待補齊"}</dd>
+                  </div>
+                  <div className="full">
+                    <dt>基地地號</dt>
+                    <dd>{drawerDetail?.basic.land_no ?? "依實登門牌定位"}</dd>
+                  </div>
+                  {drawerDetail?.basic.address ? (
+                    <div className="full">
+                      <dt>實登位置</dt>
+                      <dd>{drawerDetail.basic.address}</dd>
+                    </div>
+                  ) : null}
+                </dl>
+              )}
+            </div>
+
+            <div className="case-drawer-foot">
+              <button
+                type="button"
+                className="case-drawer-cta"
+                onClick={() => router.push(`/view/${encodeURIComponent(drawerCase.case_key)}`)}
+              >
+                🏠 進入 3D 自主賞屋（剖面 / 日照 / AI 顧問）→
+              </button>
+            </div>
+          </aside>
+        ) : null}
+
+        {/* 地圖浮動控制按鈕：2D純平面 / 3D立體、底圖切換、全螢幕 */}
+        <div className={`home-map-fabs${drawerCase ? " shifted" : ""}`}>
+          <button type="button" className={is3D ? "is-on" : ""} onClick={toggle3D}>
             <Compass size={14} />
-            {is3D ? "3D 視角" : "2D 平面"}
+            {is3D ? "3D 視角" : "純 2D 平面"}
           </button>
           <button type="button" onClick={cycleBasemap}>
             <Layers size={14} />
             {BASEMAP_MODES[basemapIdx].label}
           </button>
+          <button
+            type="button"
+            className={isFullscreen ? "is-on" : ""}
+            onClick={() => void toggleFullscreen()}
+            title={isFullscreen ? "離開全螢幕 (ESC)" : "全螢幕檢視地圖"}
+          >
+            {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            {isFullscreen ? "離開全螢幕" : "全螢幕"}
+          </button>
         </div>
 
-        {/* 點擊捷運站後彈出的真實街道步行路線示意卡片 */}
+        {/* 真實行人步行路線橫幅 */}
         {walkRoute ? (
-          <div className="home-walk-banner">
+          <div className={`home-walk-banner${drawerCase ? " shifted" : ""}`}>
             <div className="home-walk-info">
               <div className="home-walk-title">
                 <Footprints size={15} />
@@ -983,7 +1473,8 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
                 </span>
               </div>
               <div className="home-walk-sub">
-                步行約 <b>{walkRoute.walkMin} 分鐘</b>（{walkRoute.distanceM.toLocaleString()} 公尺）· 依真實街道導航繪製
+                真實行人步行約 <b>{walkRoute.walkMin} 分鐘</b>（
+                {walkRoute.distanceM.toLocaleString()} 公尺）· 含人行橋與步道
               </div>
             </div>
             <div className="home-walk-actions">
@@ -1006,15 +1497,15 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
           </div>
         ) : null}
 
-        {/* 左下角：對標參考圖的「低於區均價 ━━━ 高於區均價」紅綠漸層色條圖例 */}
-        <div className="mkt-legend">
+        {/* 左下角圖例 */}
+        <div className={`mkt-legend${drawerCase ? " shifted" : ""}`}>
           <span>低於區均價</span>
           <i className="mkt-legend-bar" />
           <span>高於區均價</span>
           <span className="mkt-legend-sep">｜</span>
-          <span className="mkt-legend-gray">■ 無近期實登</span>
+          <span className="mkt-legend-gray">■ 無該年實登</span>
           <span className="mkt-legend-sep">｜</span>
-          <span className="mkt-legend-gray">🚇 點捷運站看走路路線</span>
+          <span className="mkt-legend-gray">🏥🏫🌳 顯示周邊設施</span>
         </div>
       </div>
     </section>

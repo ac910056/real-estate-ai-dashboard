@@ -65,14 +65,14 @@ _MRT_LINES_DEF = [
 
 # 雙北主要可點擊捷運站（點選即畫出真實街道步行路線示意）
 _MRT_STATIONS = [
-    ("A2", "三重站", "機場捷運", "#8246AF", 121.4842, 25.0558),
-    ("A3", "新北產業園區站", "機場捷運", "#8246AF", 121.4599, 25.0616),
-    ("A4", "新莊副都心站", "機場捷運", "#8246AF", 121.4458, 25.0593),
-    ("A5", "泰山站", "機場捷運", "#8246AF", 121.4398, 25.0531),
-    ("A6", "泰山貴和站", "機場捷運", "#8246AF", 121.4227, 25.0332),
-    ("A9", "林口站", "機場捷運", "#8246AF", 121.3616, 25.0658),
-    ("O16", "先嗇宮站", "中和新蘆線", "#F89021", 121.4720, 25.0465),
-    ("O15", "三重站", "中和新蘆線", "#F89021", 121.4836, 25.0558),
+    ("A2", "三重站", "機場捷運", "#8246AF", 121.482813, 25.054664),
+    ("A3", "新北產業園區站", "機場捷運", "#8246AF", 121.460198, 25.061708),
+    ("A4", "新莊副都心站", "機場捷運", "#8246AF", 121.446062, 25.059417),
+    ("A5", "泰山站", "機場捷運", "#8246AF", 121.439679, 25.053027),
+    ("A6", "泰山貴和站", "機場捷運", "#8246AF", 121.422703, 25.033315),
+    ("A9", "林口站", "機場捷運", "#8246AF", 121.361823, 25.065836),
+    ("O16", "先嗇宮站", "中和新蘆線", "#F89021", 121.471681, 25.046428),
+    ("O15", "三重站", "中和新蘆線", "#F89021", 121.485377, 25.055978),
     ("O14", "菜寮站", "中和新蘆線", "#F89021", 121.4922, 25.0602),
     ("O13", "台北橋站", "中和新蘆線", "#F89021", 121.5003, 25.0630),
     ("O17", "頭前庄站", "中和新蘆線", "#F89021", 121.4617, 25.0397),
@@ -397,9 +397,10 @@ def build_maplibre_3d_html(
 </div>
 
 <div class="hud-controls">
-  <button id="btn2d" class="btn-mode {'' if start_3d else 'active'}" onclick="setMode(false)">2D 平面</button>
+  <button id="btn2d" class="btn-mode {'' if start_3d else 'active'}" onclick="setMode(false)">純 2D</button>
   <button id="btn3d" class="btn-mode {'active' if start_3d else ''}" onclick="setMode(true)">3D 大樓</button>
   <button id="btnStyle" class="btn-mode" onclick="cycleBasemap()">底圖：極簡清透</button>
+  <button id="btnFs" class="btn-mode" onclick="toggleFullscreen()">⛶ 全螢幕</button>
 </div>
 
 <div class="legend-box">
@@ -500,6 +501,34 @@ function beautifyVectorStyle(map) {{
       }}, firstSym);
     }} catch(e) {{}}
   }}
+  if (map.getSource('openmaptiles') && !map.getLayer('clean-park-labels')) {{
+    try {{
+      map.addLayer({{
+        id: 'clean-park-labels', type: 'symbol', source: 'openmaptiles', 'source-layer': 'park', minzoom: 12.6,
+        layout: {{ 'text-field': ['concat', '🌳 ', zh], 'text-font': ['Noto Sans Regular'], 'text-size': 11.5, 'text-max-width': 8 }},
+        paint: {{ 'text-color': '#2D7A4F', 'text-halo-color': 'rgba(255,255,255,0.95)', 'text-halo-width': 1.6 }}
+      }});
+    }} catch(e) {{}}
+  }}
+  if (map.getSource('openmaptiles') && !map.getLayer('clean-poi-labels')) {{
+    try {{
+      map.addLayer({{
+        id: 'clean-poi-labels', type: 'symbol', source: 'openmaptiles', 'source-layer': 'poi', minzoom: 13.4,
+        filter: ['any',
+          ['in', ['get', 'class'], ['literal', ['hospital','school','college','park','stadium','pitch','library']]],
+          ['in', ['get', 'subclass'], ['literal', ['hospital','clinic','school','university','college','park','garden','stadium','sports_centre','pitch','library']]]
+        ],
+        layout: {{
+          'text-field': ['concat', ['match', ['get', 'class'], 'hospital','🏥 ','school','🏫 ','college','🎓 ','park','🌳 ','stadium','🏟️ ','pitch','🏟️ ','library','📚 ','📍 '], zh],
+          'text-font': ['Noto Sans Regular'], 'text-size': 11, 'text-max-width': 8
+        }},
+        paint: {{
+          'text-color': ['match', ['get', 'class'], 'hospital','#B91C1C','school','#1D4ED8','college','#1D4ED8','park','#2D7A4F','stadium','#7C3AED','pitch','#7C3AED','#475569'],
+          'text-halo-color': 'rgba(255,255,255,0.96)', 'text-halo-width': 1.7
+        }}
+      }});
+    }} catch(e) {{}}
+  }}
 }}
 
 const map = new maplibregl.Map({{
@@ -526,11 +555,34 @@ function updateBadge() {{
 function setMode(want3D) {{
   is3D = want3D;
   manualLocked2D = !want3D;
-  const opts = {{ pitch: want3D ? 58 : 0, bearing: want3D ? -18 : 0, duration: 700 }};
+  const v3 = want3D ? 'visible' : 'none';
+  const v2 = want3D ? 'none' : 'visible';
+  ['city-3d-buildings','cases-3d-body','cases-3d-band','cases-3d-roof'].forEach(id => {{
+    try {{ if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', v3); }} catch(e) {{}}
+  }});
+  ['cases-2d-fill','cases-circle-2d'].forEach(id => {{
+    try {{ if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', v2); }} catch(e) {{}}
+  }});
+  try {{ if (map.getLayer('cases-circle')) map.setLayoutProperty('cases-circle', 'visibility', v3); }} catch(e) {{}}
+  if (want3D) {{ map.dragRotate.enable(); map.touchPitch.enable(); }} else {{ map.dragRotate.disable(); map.touchPitch.disable(); }}
+  const opts = {{ pitch: want3D ? 58 : 0, bearing: want3D ? -18 : 0, duration: 600 }};
   if (want3D && map.getZoom() < 13.5) opts.zoom = 14.2;
   map.easeTo(opts);
   updateBadge();
 }}
+function toggleFullscreen() {{
+  if (!document.fullscreenElement) {{
+    document.documentElement.requestFullscreen?.().catch(() => {{}});
+  }} else {{
+    document.exitFullscreen?.().catch(() => {{}});
+  }}
+  setTimeout(() => map.resize(), 150);
+}}
+document.addEventListener('fullscreenchange', () => {{
+  const btn = document.getElementById('btnFs');
+  if (btn) btn.textContent = document.fullscreenElement ? '退出全螢幕' : '⛶ 全螢幕';
+  setTimeout(() => map.resize(), 150);
+}});
 
 function clearWalkRoute() {{
   cancelAnimationFrame(walkRaf);
@@ -549,12 +601,12 @@ async function drawWalkRoute(caseFeat, station) {{
   let distM = Math.round(haversineM(cLat, cLon, station.lat, station.lon) * 1.22);
   let walkMin = Math.max(1, Math.round(distM / 72));
   try {{
-    const r = await fetch(`https://router.project-osrm.org/route/v1/foot/${{cLon}},${{cLat}};${{station.lon}},${{station.lat}}?overview=full&geometries=geojson`);
+    const r = await fetch(`https://routing.openstreetmap.de/routed-foot/route/v1/foot/${{cLon}},${{cLat}};${{station.lon}},${{station.lat}}?overview=full&geometries=geojson`);
     const j = await r.json();
     if (j.routes && j.routes[0] && j.routes[0].geometry && j.routes[0].geometry.coordinates.length >= 2) {{
       coords = j.routes[0].geometry.coordinates;
       distM = Math.round(j.routes[0].distance || distM);
-      walkMin = Math.max(1, Math.round(distM / 72));
+      walkMin = Math.max(1, Math.round(distM / 74));
     }}
   }} catch(e) {{}}
 
@@ -574,7 +626,7 @@ async function drawWalkRoute(caseFeat, station) {{
 
   const b = new maplibregl.LngLatBounds();
   coords.forEach(p => b.extend(p));
-  map.fitBounds(b, {{ padding: 80, pitch: 56, bearing: -16, duration: 800 }});
+  map.fitBounds(b, {{ padding: 80, pitch: is3D ? 56 : 0, bearing: is3D ? -16 : 0, duration: 800 }});
 
   if (walkerMk) walkerMk.remove();
   const wEl = document.createElement('div');
@@ -736,9 +788,17 @@ function attachLayers(modeId) {{
   map.addSource('cases-pt',   {{ type: 'geojson', data: PT_DATA }});
 
   map.addLayer({{
+    id: 'cases-2d-fill',
+    type: 'fill',
+    source: 'cases-body',
+    layout: {{ visibility: is3D ? 'none' : 'visible' }},
+    paint: {{ 'fill-color': ['get', 'color'], 'fill-opacity': 0.45, 'fill-outline-color': ['get', 'color'] }}
+  }});
+  map.addLayer({{
     id: 'cases-3d-body',
     type: 'fill-extrusion',
     source: 'cases-body',
+    layout: {{ visibility: is3D ? 'visible' : 'none' }},
     paint: {{
       'fill-extrusion-color': ['get', 'color'],
       'fill-extrusion-height': ['get', 'height_m'],
@@ -752,6 +812,7 @@ function attachLayers(modeId) {{
     type: 'fill-extrusion',
     source: 'cases-band',
     minzoom: 13.4,
+    layout: {{ visibility: is3D ? 'visible' : 'none' }},
     paint: {{
       'fill-extrusion-color': '#FFFFFF',
       'fill-extrusion-base': ['get', 'base_m'],
@@ -764,6 +825,7 @@ function attachLayers(modeId) {{
     type: 'fill-extrusion',
     source: 'cases-roof',
     minzoom: 13.2,
+    layout: {{ visibility: is3D ? 'visible' : 'none' }},
     paint: {{
       'fill-extrusion-color': '#F8FAFC',
       'fill-extrusion-base': ['get', 'base_m'],
@@ -772,10 +834,24 @@ function attachLayers(modeId) {{
     }}
   }});
   map.addLayer({{
+    id: 'cases-circle-2d',
+    type: 'circle',
+    source: 'cases-pt',
+    layout: {{ visibility: is3D ? 'none' : 'visible' }},
+    paint: {{
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 5, 14, 7.5],
+      'circle-color': ['get', 'color'],
+      'circle-stroke-width': 2.2,
+      'circle-stroke-color': '#FFFFFF',
+      'circle-opacity': 0.96
+    }}
+  }});
+  map.addLayer({{
     id: 'cases-circle',
     type: 'circle',
     source: 'cases-pt',
     maxzoom: 13.1,
+    layout: {{ visibility: is3D ? 'visible' : 'none' }},
     paint: {{
       'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 5, 13, 7],
       'circle-color': ['get', 'color'],
@@ -816,9 +892,9 @@ map.on('load', () => {{
   map.on('zoomend', () => {{
     const z = map.getZoom();
     if (!manualLocked2D && !is3D && z >= AUTO_3D_ZOOM) {{
-      is3D = true; map.easeTo({{ pitch: 58, bearing: -18, duration: 600 }}); updateBadge();
+      setMode(true); manualLocked2D = false;
     }} else if (is3D && z < AUTO_3D_ZOOM - 1.4) {{
-      is3D = false; manualLocked2D = false; map.easeTo({{ pitch: 0, bearing: 0, duration: 600 }}); updateBadge();
+      setMode(false); manualLocked2D = false;
     }}
   }});
 }});
@@ -826,3 +902,4 @@ map.on('load', () => {{
 </body>
 </html>
 """
+  ['cases-3d-body', 'cases-2d-fill', 'cases-circle', 'cases-circle-2d'].forEach(lid => {{

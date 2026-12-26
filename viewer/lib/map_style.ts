@@ -96,7 +96,7 @@ export function beautifyCleanVectorStyle(map: maplibregl.Map): void {
   setPaint("highway_motorway_bridge_inner", "line-color", "#FFFFFF");
 
   // 隱藏多餘英文公路盾牌，將路名與地名統一改為繁體中文優先、柔灰清晰風格
-  const zhTextExpr = [
+  const zhTextExpr: maplibregl.ExpressionSpecification = [
     "coalesce",
     ["get", "name:zh-Hant"],
     ["get", "name:zh"],
@@ -154,6 +154,114 @@ export function beautifyCleanVectorStyle(map: maplibregl.Map): void {
       );
     } catch {
       // ignore if source-layer absent
+    }
+  }
+
+  // 在極簡底圖上呈現清晰繁體中文重要設施文字：醫院、學校、公園、運動場、圖書館
+  if (map.getSource("openmaptiles") && !map.getLayer("clean-park-labels")) {
+    try {
+      map.addLayer({
+        id: "clean-park-labels",
+        type: "symbol",
+        source: "openmaptiles",
+        "source-layer": "park",
+        minzoom: 12.6,
+        layout: {
+          "text-field": ["concat", "🌳 ", zhTextExpr],
+          "text-font": ["Noto Sans Regular"],
+          "text-size": ["interpolate", ["linear"], ["zoom"], 12.6, 10.5, 15.5, 12.5],
+          "text-max-width": 8,
+          "text-padding": 6,
+        },
+        paint: {
+          "text-color": "#2D7A4F",
+          "text-halo-color": "rgba(255,255,255,0.95)",
+          "text-halo-width": 1.6,
+        },
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  if (map.getSource("openmaptiles") && !map.getLayer("clean-poi-labels")) {
+    try {
+      map.addLayer({
+        id: "clean-poi-labels",
+        type: "symbol",
+        source: "openmaptiles",
+        "source-layer": "poi",
+        minzoom: 13.4,
+        filter: [
+          "any",
+          ["in", ["get", "class"], ["literal", ["hospital", "school", "college", "park", "stadium", "pitch", "library"]]],
+          ["in", ["get", "subclass"], ["literal", ["hospital", "clinic", "school", "university", "college", "park", "garden", "stadium", "sports_centre", "pitch", "playground", "library"]]],
+        ],
+        layout: {
+          "text-field": [
+            "concat",
+            [
+              "match",
+              ["get", "class"],
+              "hospital", "🏥 ",
+              "school", "🏫 ",
+              "college", "🎓 ",
+              "park", "🌳 ",
+              "stadium", "🏟️ ",
+              "pitch", "🏟️ ",
+              "library", "📚 ",
+              "📍 ",
+            ],
+            zhTextExpr,
+          ],
+          "text-font": ["Noto Sans Regular"],
+          "text-size": ["interpolate", ["linear"], ["zoom"], 13.4, 10.5, 16, 12],
+          "text-max-width": 8,
+          "text-padding": 5,
+        },
+        paint: {
+          "text-color": [
+            "match",
+            ["get", "class"],
+            "hospital", "#B91C1C",
+            "school", "#1D4ED8",
+            "college", "#1D4ED8",
+            "park", "#2D7A4F",
+            "stadium", "#7C3AED",
+            "pitch", "#7C3AED",
+            "#475569",
+          ],
+          "text-halo-color": "rgba(255,255,255,0.96)",
+          "text-halo-width": 1.7,
+        },
+      });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/** 切換真正純 2D（隱藏全部 3D 擠出建築與灰模）vs 3D 立體大樓模式 */
+export function applyMapDimensionMode(
+  map: maplibregl.Map,
+  is3D: boolean,
+  extrusionLayerIds: string[],
+  flat2dLayerIds: string[] = [],
+): void {
+  const vis3d = is3D ? "visible" : "none";
+  const vis2d = is3D ? "none" : "visible";
+  for (const id of ["city-3d-buildings", ...extrusionLayerIds]) {
+    try {
+      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", vis3d as never);
+    } catch {
+      // ignore
+    }
+  }
+  for (const id of flat2dLayerIds) {
+    try {
+      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", vis2d as never);
+    } catch {
+      // ignore
     }
   }
 }

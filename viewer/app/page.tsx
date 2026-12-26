@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 const STREAMLIT_URL = "https://real-estate-ai-dashboard-6w3ytet9zvpwv6lmssqrqv.streamlit.app/";
 
 export default async function HomePage() {
-  const { cases, districtAvg } = await listMarketCases();
+  const { cases, districtAvg, availableYears } = await listMarketCases("all");
   const topList = cases.slice(0, 48);
 
   return (
@@ -28,7 +28,7 @@ export default async function HomePage() {
         </p>
       </section>
 
-      <HomeMarketMap3D cases={cases} districtAvg={districtAvg} />
+      <HomeMarketMap3D cases={cases} districtAvg={districtAvg} availableYears={availableYears} />
 
       <div className="landing-sec-head">
         <h2 className="landing-sec-title">熱門實登建案快選（已精準建置 {cases.length} 棟 3D 大樓）</h2>
