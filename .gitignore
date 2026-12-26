@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Streamlit 機密（請改用 Streamlit Cloud Secrets）
+.streamlit/secrets.toml
+
+# 本機資料快取
+case_media/
+*.pkl
