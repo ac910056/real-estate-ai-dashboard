@@ -1,0 +1,41 @@
+name: Viewer CI
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "viewer/**"
+      - ".github/workflows/viewer-ci.yml"
+  pull_request:
+    paths:
+      - "viewer/**"
+      - ".github/workflows/viewer-ci.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: viewer
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: viewer/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        env:
+          # 建置階段使用假值即可，頁面為 force-dynamic，不會實際呼叫 Supabase
+          NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co"
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: "build-time-placeholder"
+        run: npm run build
