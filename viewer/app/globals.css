@@ -1952,6 +1952,23 @@ button {
 /* 對標參考圖：紅／綠／灰圓角實登行情標籤 */
 .mkt-badge {
   display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+.mkt-badge:hover {
+  transform: translateY(-2px);
+  z-index: 35;
+}
+
+.mkt-badge-pill {
+  display: inline-flex;
   align-items: baseline;
   gap: 4px;
   padding: 4px 9px;
@@ -1959,44 +1976,180 @@ button {
   font-size: 11.5px;
   font-weight: 700;
   white-space: nowrap;
-  cursor: pointer;
   box-shadow: 0 4px 12px rgba(15, 23, 42, 0.16);
-  transition: transform 0.15s ease;
 }
 
-.mkt-badge:hover {
-  transform: translateY(-2px);
-  z-index: 30;
-}
-
-.mkt-badge b {
+.mkt-badge-pill b {
   font-size: 12.5px;
   font-weight: 900;
   font-variant-numeric: tabular-nums;
 }
 
-.mkt-badge small {
+.mkt-badge-pill small {
   font-size: 10px;
   font-weight: 600;
   opacity: 0.88;
 }
 
-.mkt-badge.mkt-high {
-  background: rgba(249, 214, 209, 0.95);
+.mkt-badge-dot {
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid #94a3b8;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
+}
+
+.mkt-badge.mkt-high .mkt-badge-pill {
+  background: rgba(249, 214, 209, 0.96);
   color: #1f2937;
   border: 1.5px solid #e06152;
 }
 
-.mkt-badge.mkt-low {
-  background: rgba(203, 240, 222, 0.95);
+.mkt-badge.mkt-high .mkt-badge-dot {
+  border-color: #e06152;
+}
+
+.mkt-badge.mkt-low .mkt-badge-pill {
+  background: rgba(203, 240, 222, 0.96);
   color: #143627;
   border: 1.5px solid #3ea877;
 }
 
-.mkt-badge.mkt-none {
-  background: rgba(241, 245, 249, 0.94);
+.mkt-badge.mkt-low .mkt-badge-dot {
+  border-color: #3ea877;
+}
+
+.mkt-badge.mkt-none .mkt-badge-pill {
+  background: rgba(241, 245, 249, 0.95);
   color: #334155;
   border: 1.5px solid #94a3b8;
+}
+
+/* 可點擊彩色捷運站膠囊站牌（點擊即畫出步行路線） */
+.mrt-station-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: rgba(255, 255, 255, 0.96);
+  color: #1e293b;
+  border: 1.5px solid #64748b;
+  border-radius: 999px;
+  padding: 2px 8px 2px 3px;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.16);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.mrt-station-pill:hover {
+  transform: scale(1.06);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.24);
+  z-index: 40;
+}
+
+.mrt-code {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 900;
+  padding: 1.5px 5.5px;
+  border-radius: 999px;
+  letter-spacing: 0.02em;
+}
+
+/* 沿步行路線移動的行人氣泡 */
+.walk-live-pill {
+  background: #d97706;
+  color: #ffffff;
+  border: 2px solid #ffffff;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(217, 119, 6, 0.45);
+  pointer-events: none;
+}
+
+/* 首頁地圖上方步行路線示意橫幅 */
+.home-walk-banner {
+  position: absolute;
+  top: 52px;
+  left: 12px;
+  right: 54px;
+  max-width: 520px;
+  z-index: 16;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: rgba(15, 23, 42, 0.92);
+  backdrop-filter: blur(10px);
+  color: #ffffff;
+  padding: 9px 13px;
+  border-radius: 13px;
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.3);
+}
+
+.home-walk-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.home-walk-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.home-walk-sub {
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+
+.home-walk-sub b {
+  color: #fde047;
+  font-weight: 900;
+}
+
+.home-walk-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.home-walk-go {
+  border: none;
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 5px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.home-walk-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  cursor: pointer;
 }
 
 /* 重劃區區均價浮標 */

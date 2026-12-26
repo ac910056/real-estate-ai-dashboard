@@ -4900,16 +4900,28 @@ if not is_area_view and n_filtered > 0:
         grid[u] = col_vals
     matrix_export_df = pd.DataFrame(grid, index=[f"{f}F" for f in range(max_f_val, 0, -1)])
 
-tab1, tab_3d, tab_board, tab_matrix, tab_appt, tab2, tab3, tab_macro = st.tabs([
-    "戰情總覽",
-    "🏠 3D 自主賞屋",
-    "🖼️ 銷售電子表板",
-    "銷控表與銷售分析",
-    "📅 VIP 預約名單",
-    "交易明細",
-    "新聞動態",
-    "總體與房市指標",
-])
+if is_area_view:
+    tab1, tab_3d, tab_matrix, tab_appt, tab2, tab3, tab_macro = st.tabs([
+        "戰情總覽",
+        "🏠 3D 自主賞屋",
+        "銷控表與銷售分析",
+        "📅 VIP 預約名單",
+        "交易明細",
+        "新聞動態",
+        "總體與房市指標",
+    ])
+    tab_board = None
+else:
+    tab1, tab_3d, tab_board, tab_matrix, tab_appt, tab2, tab3, tab_macro = st.tabs([
+        "戰情總覽",
+        "🏠 3D 自主賞屋",
+        "🖼️ 銷售電子表板",
+        "銷控表與銷售分析",
+        "📅 VIP 預約名單",
+        "交易明細",
+        "新聞動態",
+        "總體與房市指標",
+    ])
 
 
 def _jump_to_case(opt_label: str):
@@ -5923,22 +5935,23 @@ with tab_3d:
         st.link_button("↗ 全螢幕開啟 / 複製給客戶", _full_case_url, use_container_width=True)
     st_components.iframe(_embed_case_url, height=780, scrolling=True)
 
-with tab_board:
-    render_sales_board_tab(
-        is_area_view=is_area_view,
-        case_key=norm_selected_case,
-        display_name=selected_case,
-        district=district,
-        supabase_rest_url=SUPABASE_REST_URL,
-        supabase_project_url=SUPABASE_PROJECT_URL,
-        supabase_bucket=SUPABASE_MEDIA_BUCKET,
-        read_headers=_sb_headers(),
-        write_headers=_sb_write_headers(),
-        theme=T,
-        viewer_url=viewer_url_for_case(norm_selected_case),
-        fallback_persp_url=persp_ref if not is_area_view else "",
-        fallback_floorplan_url=floorplan_ref if not is_area_view else "",
-    )
+if tab_board is not None:
+    with tab_board:
+        render_sales_board_tab(
+            is_area_view=is_area_view,
+            case_key=norm_selected_case,
+            display_name=selected_case,
+            district=district,
+            supabase_rest_url=SUPABASE_REST_URL,
+            supabase_project_url=SUPABASE_PROJECT_URL,
+            supabase_bucket=SUPABASE_MEDIA_BUCKET,
+            read_headers=_sb_headers(),
+            write_headers=_sb_write_headers(),
+            theme=T,
+            viewer_url=viewer_url_for_case(norm_selected_case),
+            fallback_persp_url=persp_ref if not is_area_view else "",
+            fallback_floorplan_url=floorplan_ref if not is_area_view else "",
+        )
 
 # === TAB 2：獨立「銷控表與銷售分析」分頁 ===
 # === TAB 2.5：3D 自主賞屋 VIP 預約名單（即時讀取 Supabase viewer_appointments） ===

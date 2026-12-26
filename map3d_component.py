@@ -1,12 +1,10 @@
-"""MapLibre GL JS 精品 2D → 3D 實登行情立體建築地圖元件（對標雙北實登紅綠玻璃大樓風格）。
+"""MapLibre GL JS 精品 2D → 3D 實登行情立體建築地圖元件（對標極簡冰藍灰白向量底圖＋紅綠玻璃立體大樓＋點捷運站畫走路路線）。
 
 核心視覺與互動特色：
-- 柔和淡藍白灰清透底圖（CARTO Voyager 清透色調），可切換國土測繪／衛星航照。
-- 依行政區均價自動分色：高於區均價＝珊瑚紅玻璃大樓（#E76D5E）、低於區均價＝翡翠綠玻璃大樓（#4BB787）、
-  無近期實登＝冷銀灰大樓（#8397A8），並使用 Canvas 動態繪製半透明建築玻璃窗格立面貼圖（fill-extrusion-pattern）。
-- 樓高依各案真實地上樓層 × 3.5m 擠出，搭配頂部紅／綠／灰圓角行情氣泡標籤與左下漸層色條圖例。
-- 內建雙北 8 條捷運彩色軌跡線（板南藍、新蘆橘、淡信紅、松新綠、文湖棕、環狀黃、機捷紫）與 8 大熱門重劃區多邊形及區均價浮標。
-- 點選任何一棟 3D 大樓可看實登均價、與區均價價差、樓高、筆數、地號／定位來源，並一鍵進入「🏠 3D 自主賞屋」。
+- 預設採用免金鑰 OpenFreeMap Positron 向量底圖並客製為極簡冰藍灰白配色（純白道路、柔和淡綠公園、清透水域、繁體中文路名、全區真實 3D 淺灰周遭建築灰模），並可切換國土測繪／衛星航照。
+- 依行政區均價自動分色：高於區均價＝珊瑚紅（#EB6E5D）、低於區均價＝翡翠綠（#44B987）、無近期實登＝銀灰（#8699AC）。
+- 採原生 WebGL 三層立體擠出（主體 + 白色玻璃樓板光帶 + 頂冠）確保 100% 清晰立體、絕不隱形；頂部附樓頂空心小圓點 ○ 與圓角實登價格牌。
+- 內建雙北 8 條捷運彩線與主要捷運站可點擊彩色膠囊站牌；點擊任一捷運站立刻透過公開 OSRM 步行導航沿真實街道畫出「金黃白邊圓點走路路線示意」並顯示步行分鐘與公尺！
 """
 
 from __future__ import annotations
@@ -65,6 +63,57 @@ _MRT_LINES_DEF = [
     ]),
 ]
 
+# 雙北主要可點擊捷運站（點選即畫出真實街道步行路線示意）
+_MRT_STATIONS = [
+    ("A2", "三重站", "機場捷運", "#8246AF", 121.4842, 25.0558),
+    ("A3", "新北產業園區站", "機場捷運", "#8246AF", 121.4599, 25.0616),
+    ("A4", "新莊副都心站", "機場捷運", "#8246AF", 121.4458, 25.0593),
+    ("A5", "泰山站", "機場捷運", "#8246AF", 121.4398, 25.0531),
+    ("A6", "泰山貴和站", "機場捷運", "#8246AF", 121.4227, 25.0332),
+    ("A9", "林口站", "機場捷運", "#8246AF", 121.3616, 25.0658),
+    ("O16", "先嗇宮站", "中和新蘆線", "#F89021", 121.4720, 25.0465),
+    ("O15", "三重站", "中和新蘆線", "#F89021", 121.4836, 25.0558),
+    ("O14", "菜寮站", "中和新蘆線", "#F89021", 121.4922, 25.0602),
+    ("O13", "台北橋站", "中和新蘆線", "#F89021", 121.5003, 25.0630),
+    ("O17", "頭前庄站", "中和新蘆線", "#F89021", 121.4617, 25.0397),
+    ("O18", "新莊站", "中和新蘆線", "#F89021", 121.4525, 25.0361),
+    ("O19", "輔大站", "中和新蘆線", "#F89021", 121.4355, 25.0327),
+    ("O54", "蘆洲站", "中和新蘆線", "#F89021", 121.4645, 25.0915),
+    ("O02", "景安站", "中和新蘆線", "#F89021", 121.5051, 24.9939),
+    ("O03", "永安市場站", "中和新蘆線", "#F89021", 121.5112, 25.0028),
+    ("O04", "頂溪站", "中和新蘆線", "#F89021", 121.5155, 25.0138),
+    ("BL03", "土城站", "板南線", "#0070BD", 121.4443, 24.9731),
+    ("BL04", "海山站", "板南線", "#0070BD", 121.4488, 24.9853),
+    ("BL05", "亞東醫院站", "板南線", "#0070BD", 121.4525, 24.9981),
+    ("BL06", "府中站", "板南線", "#0070BD", 121.4594, 25.0085),
+    ("BL07", "板橋站", "板南線", "#0070BD", 121.4637, 25.0143),
+    ("BL08", "新埔站", "板南線", "#0070BD", 121.4684, 25.0237),
+    ("BL09", "江子翠站", "板南線", "#0070BD", 121.4724, 25.0301),
+    ("BL11", "西門站", "板南線", "#0070BD", 121.5083, 25.0421),
+    ("BL12", "台北車站", "板南線", "#0070BD", 121.5175, 25.0463),
+    ("BL18", "市政府站", "板南線", "#0070BD", 121.5652, 25.0412),
+    ("BL22", "南港站", "板南線", "#0070BD", 121.6067, 25.0521),
+    ("BL23", "南港展覽館站", "板南線", "#0070BD", 121.6175, 25.0553),
+    ("Y19", "幸福站", "環狀線", "#EAB308", 121.4601, 25.0497),
+    ("Y17", "新埔民生站", "環狀線", "#EAB308", 121.4669, 25.0261),
+    ("Y12", "中和站", "環狀線", "#EAB308", 121.4959, 25.0022),
+    ("Y08", "十四張站", "環狀線", "#EAB308", 121.5284, 24.9830),
+    ("G01", "新店站", "松山新店線", "#008659", 121.5376, 24.9579),
+    ("G03", "七張站", "松山新店線", "#008659", 121.5430, 24.9752),
+    ("G04", "大坪林站", "松山新店線", "#008659", 121.5413, 24.9829),
+    ("G19", "松山站", "松山新店線", "#008659", 121.5777, 25.0501),
+    ("R16", "士林站", "淡水信義線", "#E3002C", 121.5262, 25.0935),
+    ("R17", "芝山站", "淡水信義線", "#E3002C", 121.5225, 25.1031),
+    ("R18", "明德站", "淡水信義線", "#E3002C", 121.5188, 25.1098),
+    ("R19", "石牌站", "淡水信義線", "#E3002C", 121.5156, 25.1145),
+    ("R22", "北投站", "淡水信義線", "#E3002C", 121.4986, 25.1318),
+    ("R27", "紅樹林站", "淡水信義線", "#E3002C", 121.4589, 25.1541),
+    ("R28", "淡水站", "淡水信義線", "#E3002C", 121.4456, 25.1678),
+    ("BR04", "萬芳醫院站", "文湖線", "#C48C31", 121.5581, 24.9994),
+    ("BR16", "西湖站", "文湖線", "#C48C31", 121.5672, 25.0821),
+    ("BR19", "內湖站", "文湖線", "#C48C31", 121.5944, 25.0837),
+]
+
 _REDEV_ZONES = [
     ("三重二重疏洪道", "新北市三重區", [121.4745, 25.0545], [[121.4665, 25.0485], [121.4820, 25.0485], [121.4828, 25.0608], [121.4670, 25.0605], [121.4665, 25.0485]]),
     ("新莊副都心・頭前", "新北市新莊區", [121.4515, 25.0558], [[121.4405, 25.0490], [121.4628, 25.0490], [121.4628, 25.0630], [121.4405, 25.0630], [121.4405, 25.0490]]),
@@ -83,34 +132,15 @@ def _make_building_polygon(
     bbox: Optional[List[float]] = None,
     units_count: int = 30,
 ) -> List[List[float]]:
-    if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
-        try:
-            ldx, ldy, rux, ruy = map(float, bbox)
-            w = abs(rux - ldx)
-            h = abs(ruy - ldy)
-            if 0.00010 <= w <= 0.0018 and 0.00010 <= h <= 0.0018:
-                cx, cy = (ldx + rux) / 2.0, (ldy + ruy) / 2.0
-                hw = max(w * 0.34, 0.00012)
-                hh = max(h * 0.34, 0.00010)
-                return [
-                    [cx - hw, cy - hh],
-                    [cx + hw, cy - hh],
-                    [cx + hw, cy + hh],
-                    [cx - hw, cy + hh],
-                    [cx - hw, cy - hh],
-                ]
-        except Exception:
-            pass
-
-    radius_m = min(max(17.0 + math.sqrt(max(units_count, 1)) * 1.2, 17.0), 32.0)
+    radius_m = min(max(18.0 + math.sqrt(max(units_count, 1)) * 0.85, 18.0), 26.0)
     dlat = radius_m / 111320.0
     dlon = radius_m / (111320.0 * max(math.cos(math.radians(lat)), 0.5))
     return [
-        [lon - dlon, lat - dlat * 0.84],
-        [lon + dlon, lat - dlat * 0.84],
-        [lon + dlon, lat + dlat * 0.84],
-        [lon - dlon, lat + dlat * 0.84],
-        [lon - dlon, lat - dlat * 0.84],
+        [lon - dlon * 0.85, lat - dlat * 0.72],
+        [lon + dlon * 0.85, lat - dlat * 0.72],
+        [lon + dlon * 0.85, lat + dlat * 0.72],
+        [lon - dlon * 0.85, lat + dlat * 0.72],
+        [lon - dlon * 0.85, lat - dlat * 0.72],
     ]
 
 
@@ -122,8 +152,7 @@ def build_maplibre_3d_html(
     height_px: int = 560,
     single_case_mode: bool = False,
 ) -> str:
-    """產出對標精品 3D 紅綠玻璃實登行情地圖的 MapLibre GL JS HTML。"""
-    # 先依行政區計算區均價（讓每案精準對照「高於區均價=紅 / 低於區均價=綠 / 無實登=灰」）
+    """產出對標極簡冰藍灰白向量底圖＋三層 3D 紅綠玻璃立體大樓＋點捷運站畫走路路線的 MapLibre GL JS HTML。"""
     dist_sums: Dict[str, List[float]] = {}
     all_prices: List[float] = []
     for c in cases:
@@ -137,7 +166,9 @@ def build_maplibre_3d_html(
     global_avg = (sum(all_prices) / len(all_prices)) if all_prices else 75.0
     dist_avg_map = {d: round(sum(v) / len(v), 1) for d, v in dist_sums.items() if v}
 
-    poly_features = []
+    body_features = []
+    band_features = []
+    roof_features = []
     point_features = []
 
     for idx, c in enumerate(cases):
@@ -146,8 +177,8 @@ def build_maplibre_3d_html(
             lon = float(c["lon"])
         except Exception:
             continue
-        floors = max(int(c.get("floors") or 14), 2)
-        height_m = round(floors * 3.5, 1)
+        floors = max(int(c.get("floors") or 14), 4)
+        height_m = round(floors * 4.2, 1)
         avg_u = float(c.get("avg_unit") or 0)
         cnt = int(c.get("cnt") or 0)
         dist = str(c.get("district") or "").replace("臺", "台").strip()
@@ -155,17 +186,16 @@ def build_maplibre_3d_html(
 
         if avg_u <= 10 or cnt == 0:
             tier = "none"
-            color = "#8397A8"
+            color = "#8699AC"
         elif avg_u >= d_avg:
             tier = "high"
-            color = "#E76D5E"
+            color = "#EB6E5D"
         else:
             tier = "low"
-            color = "#4BB787"
+            color = "#44B987"
 
         diff_val = round(avg_u - d_avg, 1) if avg_u > 10 else 0.0
         src = str(c.get("source") or "unknown")
-        is_exact = src in ("manual", "nlsc_landno", "nlsc_doorplate", "arcgis", "nominatim", "nlsc_road")
 
         props = {
             "id": idx,
@@ -180,48 +210,63 @@ def build_maplibre_3d_html(
             "tier": tier,
             "color": color,
             "source": src,
-            "is_exact": is_exact,
-            "query_text": str(c.get("query_text") or ""),
             "viewer_url": str(c.get("viewer_url") or ""),
             "land_no": str(c.get("land_no") or ""),
             "doorplate": str(c.get("doorplate") or ""),
         }
 
         ring = _make_building_polygon(lat, lon, c.get("bbox"), units_count=cnt)
-        poly_features.append({"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [ring]}, "properties": props})
+        cx = sum(p[0] for p in ring[:4]) / 4.0
+        cy = sum(p[1] for p in ring[:4]) / 4.0
+        band_ring = [[cx + (p[0] - cx) * 1.04, cy + (p[1] - cy) * 1.04] for p in ring]
+
+        body_features.append({"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [ring]}, "properties": props})
+        roof_features.append({
+            "type": "Feature",
+            "geometry": {"type": "Polygon", "coordinates": [band_ring]},
+            "properties": {"base_m": max(height_m - 1.2, 1.0), "height_m": height_m + 1.0},
+        })
+        step = 5 if floors >= 24 else 4
+        for f in range(step, floors, step):
+            bm = round(f * 4.2, 1)
+            band_features.append({
+                "type": "Feature",
+                "geometry": {"type": "Polygon", "coordinates": [band_ring]},
+                "properties": {"base_m": bm, "height_m": round(bm + 0.9, 1)},
+            })
         point_features.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [lon, lat]}, "properties": props})
 
     mrt_features = [
-        {
-            "type": "Feature",
-            "properties": {"id": lid, "name": lname, "color": lcol},
-            "geometry": {"type": "LineString", "coordinates": coords},
-        }
+        {"type": "Feature", "properties": {"id": lid, "name": lname, "color": lcol}, "geometry": {"type": "LineString", "coordinates": coords}}
         for lid, lname, lcol, coords in _MRT_LINES_DEF
+    ]
+    mrt_station_list = [
+        {"code": code, "name": sname, "line": sline, "color": scol, "lon": slon, "lat": slat}
+        for code, sname, sline, scol, slon, slat in _MRT_STATIONS
     ]
     zone_features = [
         {
             "type": "Feature",
-            "properties": {
-                "name": zname,
-                "district": zdist,
-                "avg": dist_avg_map.get(zdist),
-                "center": zctr,
-            },
+            "properties": {"name": zname, "district": zdist, "avg": dist_avg_map.get(zdist), "center": zctr},
             "geometry": {"type": "Polygon", "coordinates": [zpoly]},
         }
         for zname, zdist, zctr, zpoly in _REDEV_ZONES
     ]
 
-    poly_geojson = json.dumps({"type": "FeatureCollection", "features": poly_features}, ensure_ascii=False)
+    body_geojson = json.dumps({"type": "FeatureCollection", "features": body_features}, ensure_ascii=False)
+    band_geojson = json.dumps({"type": "FeatureCollection", "features": band_features}, ensure_ascii=False)
+    roof_geojson = json.dumps({"type": "FeatureCollection", "features": roof_features}, ensure_ascii=False)
     pt_geojson = json.dumps({"type": "FeatureCollection", "features": point_features}, ensure_ascii=False)
     mrt_geojson = json.dumps({"type": "FeatureCollection", "features": mrt_features}, ensure_ascii=False)
+    mrt_stations_json = json.dumps(mrt_station_list, ensure_ascii=False)
     zone_geojson = json.dumps({"type": "FeatureCollection", "features": zone_features}, ensure_ascii=False)
 
     center_lon, center_lat = float(center[1]), float(center[0])
-    init_pitch = 58 if initial_3d else 0
-    init_bearing = -16 if initial_3d else 0
-    auto_3d_zoom = 13.5 if not single_case_mode else 14.2
+    # 總覽與個案皆預設呈現帥氣 3D 俯角（若未鎖定 2D，直接看見紅綠立體大樓！）
+    start_3d = True if (initial_3d or single_case_mode or initial_zoom >= 13.0) else False
+    init_pitch = 58 if start_3d else 0
+    init_bearing = -18 if start_3d else 0
+    auto_3d_zoom = 13.3 if not single_case_mode else 14.0
 
     return f"""<!DOCTYPE html>
 <html lang="zh-Hant">
@@ -231,7 +276,7 @@ def build_maplibre_3d_html(
 <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <style>
-  html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; font-family: 'Noto Sans TC', 'Microsoft JhengHei', sans-serif; background: #EEF4F8; }}
+  html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; font-family: 'Noto Sans TC', 'Microsoft JhengHei', sans-serif; background: #EDF2F7; }}
   #map {{ position: fixed; inset: 0; width: 100vw; height: 100vh; border-radius: 12px; }}
   .hud-top-left {{
     position: absolute; top: 12px; left: 12px; z-index: 10;
@@ -243,7 +288,7 @@ def build_maplibre_3d_html(
     border: 1px solid #CBD5E1; box-shadow: 0 4px 14px rgba(15,23,42,0.12);
     display: inline-flex; align-items: center; gap: 6px;
   }}
-  .hud-dot {{ width: 8px; height: 8px; border-radius: 50%; background: #E76D5E; }}
+  .hud-dot {{ width: 8px; height: 8px; border-radius: 50%; background: #EB6E5D; }}
   .hud-controls {{
     position: absolute; top: 12px; right: 52px; z-index: 10;
     display: flex; gap: 6px;
@@ -251,10 +296,20 @@ def build_maplibre_3d_html(
   .btn-mode {{
     border: 1px solid #CBD5E1; background: rgba(255,255,255,0.95); color: #0F172A;
     padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 700;
-    cursor: pointer; box-shadow: 0 2px 8px rgba(15,23,42,0.12); transition: all .18s ease;
+    cursor: pointer; box-shadow: 0 2px 8px rgba(15,23,42,0.12);
   }}
-  .btn-mode:hover {{ border-color: #B89758; color: #1E3A5F; }}
   .btn-mode.active {{ background: #1E3A5F; color: #FFFFFF; border-color: #1E3A5F; }}
+  .walk-banner {{
+    position: absolute; top: 52px; left: 12px; z-index: 12; display: none;
+    align-items: center; gap: 10px; background: rgba(15,23,42,0.92); color: #fff;
+    padding: 8px 13px; border-radius: 12px; box-shadow: 0 8px 22px rgba(15,23,42,0.28);
+    font-size: 12px;
+  }}
+  .walk-banner b {{ color: #FDE047; }}
+  .walk-close {{
+    border: none; background: rgba(255,255,255,0.18); color: #fff;
+    width: 22px; height: 22px; border-radius: 50%; cursor: pointer; font-weight: 900;
+  }}
   .legend-box {{
     position: absolute; bottom: 14px; left: 12px; z-index: 10;
     background: rgba(255,255,255,0.95); backdrop-filter: blur(8px);
@@ -268,16 +323,39 @@ def build_maplibre_3d_html(
     background: linear-gradient(90deg, #3EA877 0%, #C8E6D7 48%, #F6C2BA 56%, #E06152 100%);
   }}
   .mkt-badge {{
+    display: inline-flex; flex-direction: column; align-items: center; gap: 3px;
+    cursor: pointer; background: transparent; border: none; padding: 0;
+  }}
+  .mkt-badge-pill {{
     display: inline-flex; align-items: baseline; gap: 4px;
     padding: 4px 9px; border-radius: 8px; font-size: 11.5px; font-weight: 700;
-    white-space: nowrap; cursor: pointer;
-    box-shadow: 0 4px 12px rgba(15,23,42,0.16);
+    white-space: nowrap; box-shadow: 0 4px 12px rgba(15,23,42,0.16);
   }}
-  .mkt-badge b {{ font-size: 12.5px; font-weight: 900; }}
-  .mkt-badge small {{ font-size: 10px; font-weight: 600; opacity: 0.88; }}
-  .mkt-high {{ background: rgba(249,214,209,0.95); color: #1F2937; border: 1.5px solid #E06152; }}
-  .mkt-low  {{ background: rgba(203,240,222,0.95); color: #143627; border: 1.5px solid #3EA877; }}
-  .mkt-none {{ background: rgba(241,245,249,0.94); color: #334155; border: 1.5px solid #94A3B8; }}
+  .mkt-badge-pill b {{ font-size: 12.5px; font-weight: 900; }}
+  .mkt-badge-pill small {{ font-size: 10px; font-weight: 600; opacity: 0.88; }}
+  .mkt-badge-dot {{ width: 7px; height: 7px; border-radius: 50%; background: #ffffff; border: 2px solid #94A3B8; }}
+  .mkt-high .mkt-badge-pill {{ background: rgba(249,214,209,0.96); color: #1F2937; border: 1.5px solid #E06152; }}
+  .mkt-high .mkt-badge-dot  {{ border-color: #E06152; }}
+  .mkt-low .mkt-badge-pill  {{ background: rgba(203,240,222,0.96); color: #143627; border: 1.5px solid #3EA877; }}
+  .mkt-low .mkt-badge-dot   {{ border-color: #3EA877; }}
+  .mkt-none .mkt-badge-pill {{ background: rgba(241,245,249,0.95); color: #334155; border: 1.5px solid #94A3B8; }}
+  .mrt-pill {{
+    display: inline-flex; align-items: center; gap: 4px;
+    background: rgba(255,255,255,0.95); color: #1E293B;
+    border: 1.5px solid #64748B; border-radius: 999px;
+    padding: 2px 7px 2px 3px; font-size: 11px; font-weight: 800;
+    cursor: pointer; white-space: nowrap;
+    box-shadow: 0 3px 10px rgba(15,23,42,0.16);
+  }}
+  .mrt-code {{
+    color: #fff; font-size: 10px; font-weight: 900;
+    padding: 1px 5px; border-radius: 999px;
+  }}
+  .walk-pill {{
+    background: #D97706; color: #fff; border: 2px solid #fff;
+    padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 800;
+    box-shadow: 0 4px 12px rgba(217,119,6,0.45); white-space: nowrap;
+  }}
   .zone-badge {{
     display: inline-flex; align-items: baseline; gap: 4px;
     padding: 4px 10px; border-radius: 8px; font-size: 12px; font-weight: 800;
@@ -294,8 +372,7 @@ def build_maplibre_3d_html(
   .pop-grid {{ display: grid; grid-template-columns: repeat(3,1fr); gap: 6px; margin-bottom: 8px; }}
   .pop-kpi {{ background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 7px; padding: 5px 6px; text-align: center; }}
   .pop-kpi-l {{ font-size: 10px; color: #64748B; }}
-  .pop-kpi-v {{ font-size: 13px; font-weight: 800; color: #1E3A5F; font-variant-numeric: tabular-nums; }}
-  .pop-meta {{ font-size: 10.5px; color: #475569; line-height: 1.45; margin-bottom: 8px; }}
+  .pop-kpi-v {{ font-size: 13px; font-weight: 800; color: #1E3A5F; }}
   .pop-btn-row {{ display: flex; gap: 6px; }}
   .pop-btn {{
     flex: 1; text-align: center; text-decoration: none; display: inline-block;
@@ -303,6 +380,7 @@ def build_maplibre_3d_html(
     padding: 7px 8px; border-radius: 8px; font-size: 11.5px; font-weight: 700;
     cursor: pointer; border: none;
   }}
+  .pop-btn-walk {{ background: #FFFBEB; color: #92400E !important; border: 1px solid #F59E0B; }}
   .pop-btn-gold {{ background: linear-gradient(135deg,#C89B45,#9A7328); }}
 </style>
 </head>
@@ -310,13 +388,18 @@ def build_maplibre_3d_html(
 <div id="map"></div>
 
 <div class="hud-top-left">
-  <span class="hud-pill"><span class="hud-dot"></span><span id="modeBadge">{"3D 實登行情立體大樓" if initial_3d else "2D 雙北實登總覽｜放大或點大樓變 3D"}</span></span>
+  <span class="hud-pill"><span class="hud-dot"></span><span id="modeBadge">{"3D 實登立體大樓｜點捷運站看步行路線" if start_3d else "2D 雙北實登總覽｜放大變 3D・點捷運站看步行路線"}</span></span>
+</div>
+
+<div class="walk-banner" id="walkBanner">
+  <div id="walkText"></div>
+  <button class="walk-close" onclick="clearWalkRoute()">✕</button>
 </div>
 
 <div class="hud-controls">
-  <button id="btn2d" class="btn-mode {'' if initial_3d else 'active'}" onclick="setMode(false)">2D 平面</button>
-  <button id="btn3d" class="btn-mode {'active' if initial_3d else ''}" onclick="setMode(true)">3D 大樓</button>
-  <button id="btnStyle" class="btn-mode" onclick="cycleBasemap()">底圖：清透灰白</button>
+  <button id="btn2d" class="btn-mode {'' if start_3d else 'active'}" onclick="setMode(false)">2D 平面</button>
+  <button id="btn3d" class="btn-mode {'active' if start_3d else ''}" onclick="setMode(true)">3D 大樓</button>
+  <button id="btnStyle" class="btn-mode" onclick="cycleBasemap()">底圖：極簡清透</button>
 </div>
 
 <div class="legend-box">
@@ -324,76 +407,104 @@ def build_maplibre_3d_html(
   <span class="legend-bar"></span>
   <span>高於區均價</span>
   <span style="color:#CBD5E1;">｜</span>
-  <span style="color:#64748B;font-weight:600;">樓高＝真實地上樓層</span>
+  <span style="color:#64748B;font-weight:600;">🚇 點捷運站看走路路線</span>
 </div>
 
 <script>
-const POLY_DATA = {poly_geojson};
+const BODY_DATA = {body_geojson};
+const BAND_DATA = {band_geojson};
+const ROOF_DATA = {roof_geojson};
 const PT_DATA = {pt_geojson};
 const MRT_DATA = {mrt_geojson};
+const MRT_STATIONS = {mrt_stations_json};
 const ZONE_DATA = {zone_geojson};
 const AUTO_3D_ZOOM = {auto_3d_zoom};
 const SINGLE_MODE = {'true' if single_case_mode else 'false'};
-let is3D = {'true' if initial_3d else 'false'};
+let is3D = {'true' if start_3d else 'false'};
 let manualLocked2D = false;
 let basemapIdx = 0;
+let activeCaseFeat = PT_DATA.features[0] || null;
+let badgeMks = [];
+let mrtMks = [];
+let zoneMks = [];
+let walkerMk = null;
+let walkRaf = 0;
+
+const VECTOR_STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
+const NLSC_STYLE = {{
+  version: 8,
+  sources: {{ nlsc: {{ type: 'raster', tiles: ['https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{{z}}/{{y}}/{{x}}'], tileSize: 256, attribution: '內政部國土測繪中心' }} }},
+  layers: [{{ id: 'nlsc-base', type: 'raster', source: 'nlsc' }}]
+}};
+const SAT_STYLE = {{
+  version: 8,
+  sources: {{ sat: {{ type: 'raster', tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}'], tileSize: 256, attribution: 'Esri World Imagery' }} }},
+  layers: [{{ id: 'sat-base', type: 'raster', source: 'sat' }}]
+}};
 const BASEMAPS = [
-  {{ id: 'emap2-layer', label: '底圖：清透灰白' }},
-  {{ id: 'nlsc-layer', label: '底圖：標準電子' }},
-  {{ id: 'sat-layer',  label: '底圖：衛星航照' }}
+  {{ id: 'vector', label: '底圖：極簡清透', style: VECTOR_STYLE_URL }},
+  {{ id: 'nlsc',   label: '底圖：國土測繪', style: NLSC_STYLE }},
+  {{ id: 'sat',    label: '底圖：衛星航照', style: SAT_STYLE }}
 ];
 
-function makeWindowPattern(baseHex, lightHex) {{
-  const size = 64;
-  const c = document.createElement('canvas');
-  c.width = size; c.height = size;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = baseHex;
-  ctx.fillRect(0, 0, size, size);
-  for (let y = 2; y < size; y += 8) {{
-    ctx.fillStyle = 'rgba(255,255,255,0.28)';
-    ctx.fillRect(0, y, size, 1.5);
-    for (let x = 3; x < size; x += 10) {{
-      ctx.fillStyle = lightHex;
-      ctx.fillRect(x, y + 2, 6, 4.5);
-    }}
-  }}
-  const img = ctx.getImageData(0, 0, size, size);
-  return {{ width: size, height: size, data: new Uint8Array(img.data.buffer) }};
+function haversineM(lat1, lon1, lat2, lon2) {{
+  const R = 6371000;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLon = (lon2 - lon1) * Math.PI / 180;
+  const a = Math.sin(dLat/2)**2 + Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.sin(dLon/2)**2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }}
 
-const mapStyle = {{
-  version: 8,
-  sources: {{
-    emap2: {{
-      type: 'raster',
-      tiles: ['https://wmts.nlsc.gov.tw/wmts/EMAP2/default/GoogleMapsCompatible/{{z}}/{{y}}/{{x}}'],
-      tileSize: 256,
-      attribution: '內政部國土測繪中心'
-    }},
-    nlsc: {{
-      type: 'raster',
-      tiles: ['https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{{z}}/{{y}}/{{x}}'],
-      tileSize: 256,
-      attribution: '內政部國土測繪中心'
-    }},
-    sat: {{
-      type: 'raster',
-      tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}'],
-      tileSize: 256,
-      attribution: 'Esri World Imagery'
+function beautifyVectorStyle(map) {{
+  const st = map.getStyle();
+  if (!st || !st.layers) return;
+  const sp = (id, p, v) => {{ try {{ if (map.getLayer(id)) map.setPaintProperty(id, p, v); }} catch(e) {{}} }};
+  const sl = (id, p, v) => {{ try {{ if (map.getLayer(id)) map.setLayoutProperty(id, p, v); }} catch(e) {{}} }};
+  sp('background', 'background-color', '#EDF2F7');
+  sp('landuse_residential', 'fill-color', '#E6EDF4');
+  sp('park', 'fill-color', '#D3ECD7');
+  sp('landcover_wood', 'fill-color', '#CBE6D0');
+  sp('water', 'fill-color', '#C8E1F5');
+  sp('waterway', 'line-color', '#C8E1F5');
+  sp('highway_minor', 'line-color', '#FFFFFF');
+  sp('highway_major_casing', 'line-color', '#D6DFEA');
+  sp('highway_major_inner', 'line-color', '#FFFFFF');
+  sp('highway_motorway_casing', 'line-color', '#CBD6E4');
+  sp('highway_motorway_inner', 'line-color', '#FFFFFF');
+  const zh = ['coalesce', ['get', 'name:zh-Hant'], ['get', 'name:zh'], ['get', 'name']];
+  st.layers.forEach((l) => {{
+    if (l.id.includes('shield')) {{ sl(l.id, 'visibility', 'none'); return; }}
+    if (l.type === 'symbol' && (l.id.startsWith('highway-name') || l.id.startsWith('label_') || l.id.startsWith('water'))) {{
+      sl(l.id, 'text-field', zh);
+      sp(l.id, 'text-color', '#4B5D73');
+      sp(l.id, 'text-halo-color', 'rgba(255,255,255,0.92)');
+      sp(l.id, 'text-halo-width', 1.5);
     }}
-  }},
-  layers: [
-    {{ id: 'emap2-layer', type: 'raster', source: 'emap2', layout: {{ visibility: 'visible' }}, paint: {{ 'raster-brightness-min': 0.06, 'raster-contrast': -0.06 }} }},
-    {{ id: 'nlsc-layer', type: 'raster', source: 'nlsc', layout: {{ visibility: 'none' }} }},
-    {{ id: 'sat-layer',  type: 'raster', source: 'sat',  layout: {{ visibility: 'none' }} }}
-  ]
-}};
+  }});
+  if (map.getSource('openmaptiles') && !map.getLayer('city-3d-buildings')) {{
+    const firstSym = st.layers.find(l => l.type === 'symbol')?.id;
+    try {{
+      map.addLayer({{
+        id: 'city-3d-buildings',
+        type: 'fill-extrusion',
+        source: 'openmaptiles',
+        'source-layer': 'building',
+        minzoom: 13.6,
+        paint: {{
+          'fill-extrusion-color': '#D4DCE6',
+          'fill-extrusion-height': ['interpolate', ['linear'], ['zoom'], 13.6, 0, 14.2, ['coalesce', ['get', 'render_height'], 11]],
+          'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+          'fill-extrusion-opacity': 0.78,
+          'fill-extrusion-vertical-gradient': true
+        }}
+      }}, firstSym);
+    }} catch(e) {{}}
+  }}
+}}
 
 const map = new maplibregl.Map({{
   container: 'map',
-  style: mapStyle,
+  style: VECTOR_STYLE_URL,
   center: [{center_lon}, {center_lat}],
   zoom: {initial_zoom},
   pitch: {init_pitch},
@@ -408,57 +519,121 @@ function updateBadge() {{
   document.getElementById('btn2d').classList.toggle('active', !is3D);
   document.getElementById('btn3d').classList.toggle('active', is3D);
   document.getElementById('modeBadge').textContent = is3D
-    ? '3D 實登行情立體大樓（紅＝高於區均價・綠＝低於區均價）'
-    : '2D 雙北實登總覽｜放大或點任一大樓切換 3D';
+    ? '3D 實登立體大樓｜點捷運站看步行路線'
+    : '2D 雙北實登總覽｜放大變 3D・點捷運站看步行路線';
 }}
 
-function setMode(want3D, targetCenter) {{
+function setMode(want3D) {{
   is3D = want3D;
   manualLocked2D = !want3D;
-  const opts = {{ pitch: want3D ? 58 : 0, bearing: want3D ? -16 : 0, duration: 750 }};
-  if (targetCenter) {{
-    opts.center = targetCenter;
-    opts.zoom = Math.max(map.getZoom(), 15.6);
-  }} else if (want3D && map.getZoom() < 13.4) {{
-    opts.zoom = 14.0;
-  }}
+  const opts = {{ pitch: want3D ? 58 : 0, bearing: want3D ? -18 : 0, duration: 700 }};
+  if (want3D && map.getZoom() < 13.5) opts.zoom = 14.2;
   map.easeTo(opts);
   updateBadge();
 }}
 
-function cycleBasemap() {{
-  basemapIdx = (basemapIdx + 1) % BASEMAPS.length;
-  BASEMAPS.forEach((bm, idx) => {{
-    map.setLayoutProperty(bm.id, 'visibility', idx === basemapIdx ? 'visible' : 'none');
+function clearWalkRoute() {{
+  cancelAnimationFrame(walkRaf);
+  if (walkerMk) {{ walkerMk.remove(); walkerMk = null; }}
+  document.getElementById('walkBanner').style.display = 'none';
+  if (map.getSource('walk-line')) map.getSource('walk-line').setData({{ type: 'FeatureCollection', features: [] }});
+  if (map.getSource('walk-dots')) map.getSource('walk-dots').setData({{ type: 'FeatureCollection', features: [] }});
+}}
+window.clearWalkRoute = clearWalkRoute;
+
+async function drawWalkRoute(caseFeat, station) {{
+  if (!caseFeat || !station) return;
+  cancelAnimationFrame(walkRaf);
+  const [cLon, cLat] = caseFeat.geometry.coordinates;
+  let coords = [[cLon, cLat], [station.lon, station.lat]];
+  let distM = Math.round(haversineM(cLat, cLon, station.lat, station.lon) * 1.22);
+  let walkMin = Math.max(1, Math.round(distM / 72));
+  try {{
+    const r = await fetch(`https://router.project-osrm.org/route/v1/foot/${{cLon}},${{cLat}};${{station.lon}},${{station.lat}}?overview=full&geometries=geojson`);
+    const j = await r.json();
+    if (j.routes && j.routes[0] && j.routes[0].geometry && j.routes[0].geometry.coordinates.length >= 2) {{
+      coords = j.routes[0].geometry.coordinates;
+      distM = Math.round(j.routes[0].distance || distM);
+      walkMin = Math.max(1, Math.round(distM / 72));
+    }}
+  }} catch(e) {{}}
+
+  const sampled = [];
+  for (let i = 0; i < coords.length - 1; i++) {{
+    const [x1, y1] = coords[i], [x2, y2] = coords[i+1];
+    const steps = Math.max(1, Math.ceil(haversineM(y1, x1, y2, x2) / 26));
+    for (let s = 0; s < steps; s++) {{
+      const t = s / steps;
+      sampled.push([x1 + (x2 - x1)*t, y1 + (y2 - y1)*t]);
+    }}
+  }}
+  sampled.push(coords[coords.length - 1]);
+
+  document.getElementById('walkText').innerHTML = `🚶 <strong>${{caseFeat.properties.name}} ➔ ${{station.line}} ${{station.name}}</strong><br/>步行約 <b>${{walkMin}} 分鐘</b>（${{distM.toLocaleString()}} 公尺）`;
+  document.getElementById('walkBanner').style.display = 'inline-flex';
+
+  const b = new maplibregl.LngLatBounds();
+  coords.forEach(p => b.extend(p));
+  map.fitBounds(b, {{ padding: 80, pitch: 56, bearing: -16, duration: 800 }});
+
+  if (walkerMk) walkerMk.remove();
+  const wEl = document.createElement('div');
+  wEl.className = 'walk-pill';
+  wEl.textContent = `🚶 走 ${{walkMin}} 分`;
+  walkerMk = new maplibregl.Marker({{ element: wEl, anchor: 'bottom' }}).setLngLat(coords[0]).addTo(map);
+
+  const t0 = performance.now();
+  function anim(now) {{
+    const dt = (now - t0) / 1000;
+    const pct = Math.min(1, dt / 0.8);
+    const partial = sampled.slice(0, Math.max(2, Math.floor(sampled.length * pct)));
+    if (map.getSource('walk-line')) map.getSource('walk-line').setData({{ type: 'Feature', geometry: {{ type: 'LineString', coordinates: partial }}, properties: {{}} }});
+    if (map.getSource('walk-dots')) map.getSource('walk-dots').setData({{ type: 'FeatureCollection', features: partial.map(pt => ({{ type: 'Feature', geometry: {{ type: 'Point', coordinates: pt }}, properties: {{}} }})) }});
+    const idx = Math.min(sampled.length - 1, Math.floor(((dt / 6.0) % 1) * sampled.length));
+    if (walkerMk) walkerMk.setLngLat(sampled[idx]);
+    walkRaf = requestAnimationFrame(anim);
+  }}
+  walkRaf = requestAnimationFrame(anim);
+}}
+
+function nearestStation(lat, lon) {{
+  let best = MRT_STATIONS[0], bestD = 1e9;
+  MRT_STATIONS.forEach(s => {{
+    const d = haversineM(lat, lon, s.lat, s.lon);
+    if (d < bestD) {{ bestD = d; best = s; }}
   }});
-  document.getElementById('btnStyle').textContent = BASEMAPS[basemapIdx].label;
+  return best;
 }}
 
-function sourceLabel(src) {{
-  const m = {{
-    manual: '手動鎖定座標',
-    nlsc_landno: '176351 地號（國土測繪精準）',
-    nlsc_doorplate: '實登門牌（國土測繪精準）',
-    arcgis: 'ArcGIS 門牌精準定位',
-    nominatim: 'OSM 門牌定位',
-    nlsc_road: '國土測繪路名定位',
-    dist_fallback: '行政區中心（待補精準座標）'
-  }};
-  return m[src] || src;
+function nearestCaseToStation(s) {{
+  if (SINGLE_MODE && PT_DATA.features[0]) return PT_DATA.features[0];
+  if (activeCaseFeat) {{
+    const [lon, lat] = activeCaseFeat.geometry.coordinates;
+    if (haversineM(lat, lon, s.lat, s.lon) <= 2500) return activeCaseFeat;
+  }}
+  let best = PT_DATA.features[0], bestD = 1e9;
+  PT_DATA.features.forEach(f => {{
+    const [lon, lat] = f.geometry.coordinates;
+    const d = haversineM(lat, lon, s.lat, s.lon) - (f.properties.avg_unit > 10 ? 120 : 0);
+    if (d < bestD) {{ bestD = d; best = f; }}
+  }});
+  return best;
 }}
 
-function openCasePopup(props, lngLat) {{
+function openCasePopup(feat) {{
+  activeCaseFeat = feat;
+  const props = feat.properties;
+  const lngLat = feat.geometry.coordinates;
+  const st = nearestStation(lngLat[1], lngLat[0]);
+  const approxMin = Math.max(1, Math.round(haversineM(lngLat[1], lngLat[0], st.lat, st.lon) * 1.2 / 72));
   const viewerBtn = props.viewer_url
-    ? `<a class="pop-btn pop-btn-gold" href="${{props.viewer_url}}" target="_blank" rel="noopener">🏠 3D 自主賞屋</a>`
+    ? `<a class="pop-btn pop-btn-gold" href="${{props.viewer_url}}" target="_blank" rel="noopener">🏠 3D 賞屋</a>`
     : '';
-  const flyBtn = `<button class="pop-btn" onclick="flyTo3D(${{lngLat[0]}}, ${{lngLat[1]}})">🔍 3D 近看</button>`;
-  const locInfo = props.land_no ? `地號：${{props.land_no}}` : (props.doorplate ? `門牌：${{props.doorplate}}` : '');
   const diffBadge = props.avg_unit > 10
-    ? (props.diff >= 0
-      ? `<span style="color:#D9483B;font-weight:800;">高於區均價 +${{props.diff}}萬</span>`
-      : `<span style="color:#2B996B;font-weight:800;">低於區均價 ${{props.diff}}萬</span>`)
+    ? (props.diff >= 0 ? `<span style="color:#D9483B;font-weight:800;">高於區均價 +${{props.diff}}萬</span>` : `<span style="color:#2B996B;font-weight:800;">低於區均價 ${{props.diff}}萬</span>`)
     : `<span style="color:#64748B;">新預售案</span>`;
-  const html = `
+  const wrap = document.createElement('div');
+  wrap.innerHTML = `
     <div class="pop-title">${{props.name}}</div>
     <div class="pop-sub">${{props.district}} · ${{diffBadge}}</div>
     <div class="pop-grid">
@@ -466,93 +641,143 @@ function openCasePopup(props, lngLat) {{
       <div class="pop-kpi"><div class="pop-kpi-l">真實樓高</div><div class="pop-kpi-v">${{props.floors}}F</div></div>
       <div class="pop-kpi"><div class="pop-kpi-l">實登筆數</div><div class="pop-kpi-v">${{props.cnt}}筆</div></div>
     </div>
-    <div class="pop-meta">區均價參考：${{props.dist_avg}} 萬/坪<br/>定位：${{sourceLabel(props.source)}}<br/>${{locInfo}}</div>
-    <div class="pop-btn-row">${{flyBtn}}${{viewerBtn}}</div>
+    <div style="font-size:11px;color:#475569;margin-bottom:8px;">🚇 最近捷運：<b>${{st.line}} ${{st.name}}</b>（約走 ${{approxMin}} 分）</div>
+    <div class="pop-btn-row">
+      <button class="pop-btn pop-btn-walk" data-act="walk">🚶 步行至捷運</button>
+      ${{viewerBtn}}
+    </div>
   `;
-  new maplibregl.Popup({{ offset: 16, maxWidth: '305px' }}).setLngLat(lngLat).setHTML(html).addTo(map);
+  wrap.querySelector('[data-act="walk"]').onclick = () => drawWalkRoute(feat, st);
+  new maplibregl.Popup({{ offset: 18, maxWidth: '305px' }}).setLngLat(lngLat).setDOMContent(wrap).addTo(map);
 }}
 
-window.flyTo3D = function(lon, lat) {{
-  manualLocked2D = false;
-  is3D = true;
-  map.flyTo({{ center: [lon, lat], zoom: 16.2, pitch: 62, bearing: -20, duration: 850 }});
-  updateBadge();
-}};
+function syncOverlays() {{
+  const z = map.getZoom();
+  const b = map.getBounds();
 
-map.on('load', () => {{
-  let hasPattern = false;
-  try {{
-    map.addImage('win-high', makeWindowPattern('#E76D5E', 'rgba(255,235,230,0.48)'));
-    map.addImage('win-low',  makeWindowPattern('#4BB787', 'rgba(225,255,242,0.46)'));
-    map.addImage('win-none', makeWindowPattern('#8397A8', 'rgba(235,244,252,0.42)'));
-    hasPattern = true;
-  }} catch (e) {{
-    hasPattern = false;
+  zoneMks.forEach(mk => {{ mk.getElement().style.display = (!SINGLE_MODE && z < 13.85) ? 'inline-flex' : 'none'; }});
+
+  badgeMks.forEach(m => m.remove());
+  badgeMks = [];
+  if (SINGLE_MODE || z >= 12.6 || PT_DATA.features.length <= 20) {{
+    const limit = SINGLE_MODE ? 1 : (z >= 14.3 ? 22 : 14);
+    PT_DATA.features.filter(f => b.contains(f.geometry.coordinates)).slice(0, limit).forEach(feat => {{
+      const p = feat.properties;
+      const el = document.createElement('button');
+      el.className = 'mkt-badge mkt-' + p.tier;
+      el.innerHTML = p.avg_unit > 10
+        ? `<div class="mkt-badge-pill"><span>${{p.name}}</span><b>${{p.avg_unit.toFixed(1)}}</b><small>萬/坪</small></div><i class="mkt-badge-dot"></i>`
+        : `<div class="mkt-badge-pill"><span>${{p.name}}</span><small>新預售案</small></div><i class="mkt-badge-dot"></i>`;
+      el.onclick = (ev) => {{
+        ev.stopPropagation();
+        manualLocked2D = false; is3D = true;
+        map.flyTo({{ center: feat.geometry.coordinates, zoom: Math.max(map.getZoom(), 15.5), pitch: 60, bearing: -18, duration: 700 }});
+        updateBadge();
+        openCasePopup(feat);
+      }};
+      badgeMks.push(new maplibregl.Marker({{ element: el, anchor: 'bottom', offset: [0, -14] }}).setLngLat(feat.geometry.coordinates).addTo(map));
+    }});
   }}
 
-  // 1. 重劃區區塊與均價標籤
+  mrtMks.forEach(m => m.remove());
+  mrtMks = [];
+  if (z >= 12.6) {{
+    MRT_STATIONS.filter(s => b.contains([s.lon, s.lat])).slice(0, 12).forEach(st => {{
+      const el = document.createElement('button');
+      el.className = 'mrt-pill';
+      el.style.borderColor = st.color;
+      el.innerHTML = `<span class="mrt-code" style="background:${{st.color}}">${{st.code}}</span><span>${{st.name.replace(/站$/, '')}}</span>`;
+      el.onclick = (ev) => {{
+        ev.stopPropagation();
+        const origin = nearestCaseToStation(st);
+        if (origin) drawWalkRoute(origin, st);
+      }};
+      mrtMks.push(new maplibregl.Marker({{ element: el, anchor: 'center' }}).setLngLat([st.lon, st.lat]).addTo(map));
+    }});
+  }}
+}}
+
+function attachLayers(modeId) {{
+  if (modeId === 'vector') beautifyVectorStyle(map);
+
+  zoneMks.forEach(m => m.remove());
+  zoneMks = [];
   if (!SINGLE_MODE) {{
     map.addSource('zones', {{ type: 'geojson', data: ZONE_DATA }});
-    map.addLayer({{ id: 'zones-fill', type: 'fill', source: 'zones', paint: {{ 'fill-color': '#E57373', 'fill-opacity': 0.11 }} }});
-    map.addLayer({{ id: 'zones-line', type: 'line', source: 'zones', paint: {{ 'line-color': '#3B82F6', 'line-width': 1.6, 'line-opacity': 0.65 }} }});
-
-    const zoneMks = [];
-    ZONE_DATA.features.forEach((zf) => {{
+    map.addLayer({{ id: 'zones-fill', type: 'fill', source: 'zones', paint: {{ 'fill-color': '#E57373', 'fill-opacity': 0.08 }} }});
+    map.addLayer({{ id: 'zones-line', type: 'line', source: 'zones', paint: {{ 'line-color': '#3B82F6', 'line-width': 1.8, 'line-opacity': 0.72 }} }});
+    ZONE_DATA.features.forEach(zf => {{
       const zp = zf.properties;
       const el = document.createElement('div');
       el.className = 'zone-badge';
       el.innerHTML = zp.avg ? `${{zp.name}} <b>${{zp.avg}}</b> <small>萬/坪</small>` : zp.name;
       el.onclick = () => {{
         manualLocked2D = false; is3D = true;
-        map.flyTo({{ center: zp.center, zoom: 14.8, pitch: 58, bearing: -16, duration: 900 }});
+        map.flyTo({{ center: zp.center, zoom: 15.0, pitch: 60, bearing: -18, duration: 850 }});
         updateBadge();
       }};
-      const mk = new maplibregl.Marker({{ element: el, anchor: 'bottom' }}).setLngLat(zp.center).addTo(map);
-      zoneMks.push(mk);
+      zoneMks.push(new maplibregl.Marker({{ element: el, anchor: 'bottom' }}).setLngLat(zp.center).addTo(map));
     }});
-    const syncZone = () => {{
-      const show = map.getZoom() < 14.0;
-      zoneMks.forEach(mk => {{ mk.getElement().style.display = show ? 'inline-flex' : 'none'; }});
-    }};
-    syncZone();
-    map.on('zoom', syncZone);
   }}
 
-  // 2. 雙北 8 條捷運彩線
   map.addSource('mrt-lines', {{ type: 'geojson', data: MRT_DATA }});
-  map.addLayer({{ id: 'mrt-casing', type: 'line', source: 'mrt-lines', paint: {{ 'line-color': '#FFFFFF', 'line-width': 6, 'line-opacity': 0.88 }} }});
-  map.addLayer({{ id: 'mrt-color',  type: 'line', source: 'mrt-lines', paint: {{ 'line-color': ['get', 'color'], 'line-width': 3.2, 'line-opacity': 0.94 }} }});
+  map.addLayer({{ id: 'mrt-casing', type: 'line', source: 'mrt-lines', paint: {{ 'line-color': '#FFFFFF', 'line-width': 7, 'line-opacity': 0.92 }} }});
+  map.addLayer({{ id: 'mrt-color',  type: 'line', source: 'mrt-lines', paint: {{ 'line-color': ['get', 'color'], 'line-width': 3.8, 'line-opacity': 0.94 }} }});
 
-  // 3. 3D 玻璃窗格實登立體大樓（紅 / 綠 / 灰）
-  map.addSource('cases-poly', {{ type: 'geojson', data: POLY_DATA }});
+  map.addSource('walk-line', {{ type: 'geojson', data: {{ type: 'FeatureCollection', features: [] }} }});
+  map.addSource('walk-dots', {{ type: 'geojson', data: {{ type: 'FeatureCollection', features: [] }} }});
+  map.addLayer({{ id: 'walk-casing', type: 'line', source: 'walk-line', paint: {{ 'line-color': '#FFFFFF', 'line-width': 9, 'line-opacity': 0.9 }} }});
+  map.addLayer({{ id: 'walk-core', type: 'line', source: 'walk-line', paint: {{ 'line-color': '#F59E0B', 'line-width': 4, 'line-dasharray': [1.2, 1.2] }} }});
+  map.addLayer({{ id: 'walk-dots-l', type: 'circle', source: 'walk-dots', paint: {{ 'circle-radius': 4.4, 'circle-color': '#FBBF24', 'circle-stroke-color': '#FFFFFF', 'circle-stroke-width': 2.2 }} }});
+
+  map.addSource('cases-body', {{ type: 'geojson', data: BODY_DATA }});
+  map.addSource('cases-band', {{ type: 'geojson', data: BAND_DATA }});
+  map.addSource('cases-roof', {{ type: 'geojson', data: ROOF_DATA }});
   map.addSource('cases-pt',   {{ type: 'geojson', data: PT_DATA }});
 
-  ['high', 'low', 'none'].forEach((tier) => {{
-    const fallbackHex = tier === 'high' ? '#E76D5E' : (tier === 'low' ? '#4BB787' : '#8397A8');
-    const paintObj = {{
+  map.addLayer({{
+    id: 'cases-3d-body',
+    type: 'fill-extrusion',
+    source: 'cases-body',
+    paint: {{
+      'fill-extrusion-color': ['get', 'color'],
       'fill-extrusion-height': ['get', 'height_m'],
       'fill-extrusion-base': 0,
-      'fill-extrusion-opacity': 0.90,
+      'fill-extrusion-opacity': 0.91,
       'fill-extrusion-vertical-gradient': true
-    }};
-    if (hasPattern) {{ paintObj['fill-extrusion-pattern'] = 'win-' + tier; }}
-    else {{ paintObj['fill-extrusion-color'] = fallbackHex; }}
-    map.addLayer({{
-      id: 'cases-3d-' + tier,
-      type: 'fill-extrusion',
-      source: 'cases-poly',
-      filter: ['==', ['get', 'tier'], tier],
-      paint: paintObj
-    }});
+    }}
   }});
-
+  map.addLayer({{
+    id: 'cases-3d-band',
+    type: 'fill-extrusion',
+    source: 'cases-band',
+    minzoom: 13.4,
+    paint: {{
+      'fill-extrusion-color': '#FFFFFF',
+      'fill-extrusion-base': ['get', 'base_m'],
+      'fill-extrusion-height': ['get', 'height_m'],
+      'fill-extrusion-opacity': 0.42
+    }}
+  }});
+  map.addLayer({{
+    id: 'cases-3d-roof',
+    type: 'fill-extrusion',
+    source: 'cases-roof',
+    minzoom: 13.2,
+    paint: {{
+      'fill-extrusion-color': '#F8FAFC',
+      'fill-extrusion-base': ['get', 'base_m'],
+      'fill-extrusion-height': ['get', 'height_m'],
+      'fill-extrusion-opacity': 0.78
+    }}
+  }});
   map.addLayer({{
     id: 'cases-circle',
     type: 'circle',
     source: 'cases-pt',
-    maxzoom: 14.4,
+    maxzoom: 13.1,
     paint: {{
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 5.5, 13, 8.5, 14.4, 6],
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 5, 13, 7],
       'circle-color': ['get', 'color'],
       'circle-stroke-width': 2,
       'circle-stroke-color': '#FFFFFF',
@@ -560,64 +785,40 @@ map.on('load', () => {{
     }}
   }});
 
-  // 視窗內動態渲染紅／綠／灰圓角實登氣泡標籤（支援上千棟建案順暢無卡頓）
-  let badgeMks = [];
-  function renderBadges() {{
-    badgeMks.forEach(m => m.remove());
-    badgeMks = [];
-    const z = map.getZoom();
-    if (!SINGLE_MODE && z < 12.1 && PT_DATA.features.length > 20) return;
-    const b = map.getBounds();
-    const limit = SINGLE_MODE ? 1 : (z >= 14.2 ? 30 : 18);
-    const inView = PT_DATA.features.filter(f => b.contains(f.geometry.coordinates)).slice(0, limit);
-    inView.forEach((feat) => {{
-      const p = feat.properties;
-      const el = document.createElement('div');
-      el.className = 'mkt-badge mkt-' + p.tier;
-      el.innerHTML = p.avg_unit > 10
-        ? `<span>${{p.name}}</span><b>${{p.avg_unit.toFixed(1)}}</b><small>萬/坪</small>`
-        : `<span>${{p.name}}</span><small>新預售案</small>`;
-      el.onclick = (ev) => {{
-        ev.stopPropagation();
-        const pt = feat.geometry.coordinates;
-        manualLocked2D = false; is3D = true;
-        map.flyTo({{ center: pt, zoom: Math.max(map.getZoom(), 15.6), pitch: 58, bearing: -16, duration: 750 }});
-        updateBadge();
-        openCasePopup(p, pt);
-      }};
-      const mk = new maplibregl.Marker({{ element: el, anchor: 'bottom', offset: [0, -10] }})
-        .setLngLat(feat.geometry.coordinates)
-        .addTo(map);
-      badgeMks.push(mk);
-    }});
-  }}
-  renderBadges();
-  map.on('moveend', renderBadges);
+  syncOverlays();
+}}
 
-  ['cases-circle', 'cases-3d-high', 'cases-3d-low', 'cases-3d-none'].forEach(layerId => {{
-    map.on('mouseenter', layerId, () => {{ map.getCanvas().style.cursor = 'pointer'; }});
-    map.on('mouseleave', layerId, () => {{ map.getCanvas().style.cursor = ''; }});
-    map.on('click', layerId, (e) => {{
+function cycleBasemap() {{
+  basemapIdx = (basemapIdx + 1) % BASEMAPS.length;
+  const bm = BASEMAPS[basemapIdx];
+  document.getElementById('btnStyle').textContent = bm.label;
+  clearWalkRoute();
+  map.once('style.load', () => attachLayers(bm.id));
+  map.setStyle(bm.style);
+}}
+
+map.on('load', () => {{
+  attachLayers('vector');
+  map.on('moveend', syncOverlays);
+  ['cases-3d-body', 'cases-circle'].forEach(lid => {{
+    map.on('mouseenter', lid, () => {{ map.getCanvas().style.cursor = 'pointer'; }});
+    map.on('mouseleave', lid, () => {{ map.getCanvas().style.cursor = ''; }});
+    map.on('click', lid, (e) => {{
       if (!e.features || !e.features.length) return;
-      const props = e.features[0].properties;
-      const pt = PT_DATA.features[props.id]?.geometry?.coordinates || [e.lngLat.lng, e.lngLat.lat];
+      const feat = PT_DATA.features[e.features[0].properties.id];
+      if (!feat) return;
       manualLocked2D = false; is3D = true;
-      map.flyTo({{ center: pt, zoom: Math.max(map.getZoom(), 15.6), pitch: 58, bearing: -16, duration: 750 }});
+      map.flyTo({{ center: feat.geometry.coordinates, zoom: Math.max(map.getZoom(), 15.6), pitch: 60, bearing: -18, duration: 750 }});
       updateBadge();
-      openCasePopup(props, pt);
+      openCasePopup(feat);
     }});
   }});
-
   map.on('zoomend', () => {{
     const z = map.getZoom();
     if (!manualLocked2D && !is3D && z >= AUTO_3D_ZOOM) {{
-      is3D = true;
-      map.easeTo({{ pitch: 56, bearing: -16, duration: 600 }});
-      updateBadge();
-    }} else if (is3D && z < AUTO_3D_ZOOM - 1.2) {{
-      is3D = false; manualLocked2D = false;
-      map.easeTo({{ pitch: 0, bearing: 0, duration: 600 }});
-      updateBadge();
+      is3D = true; map.easeTo({{ pitch: 58, bearing: -18, duration: 600 }}); updateBadge();
+    }} else if (is3D && z < AUTO_3D_ZOOM - 1.4) {{
+      is3D = false; manualLocked2D = false; map.easeTo({{ pitch: 0, bearing: 0, duration: 600 }}); updateBadge();
     }}
   }});
 }});

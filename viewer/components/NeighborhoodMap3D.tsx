@@ -4,8 +4,19 @@ import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { Compass, Layers, Play, RefreshCw, Sparkles, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { buildMrtLinesGeoJson, buildMrtStationsGeoJson } from "@/lib/taipei_mrt";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  beautifyCleanVectorStyle,
+  buildLayeredBuildingFeatures,
+  CLEAN_VECTOR_STYLE_URL,
+  NLSC_RASTER_STYLE,
+  SAT_RASTER_STYLE,
+} from "@/lib/map_style";
+import {
+  buildMrtLinesGeoJson,
+  buildMrtStationsGeoJson,
+  TAIPEI_MRT_STATIONS,
+} from "@/lib/taipei_mrt";
 import {
   POI_CATEGORIES,
   type MarketCase3D,
@@ -33,46 +44,41 @@ type DayStoryStep = {
   poi: PoiItem;
 };
 
-const BASEMAPS = [
-  { id: "emap2-layer", label: "清透灰白" },
-  { id: "nlsc-layer", label: "標準電子" },
-  { id: "sat-layer", label: "衛星航照" },
+const BASEMAP_MODES = [
+  { id: "vector", label: "極簡清透" },
+  { id: "nlsc", label: "國土測繪" },
+  { id: "sat", label: "衛星航照" },
 ] as const;
 
-function makeWindowPattern(
-  baseHex: string,
-  lightHex: string,
-): { width: number; height: number; data: Uint8Array } {
-  const size = 64;
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext("2d")!;
-  ctx.fillStyle = baseHex;
-  ctx.fillRect(0, 0, size, size);
-  for (let y = 2; y < size; y += 8) {
-    ctx.fillStyle = "rgba(255,255,255,0.28)";
-    ctx.fillRect(0, y, size, 1.5);
-    for (let x = 3; x < size; x += 10) {
-      ctx.fillStyle = lightHex;
-      ctx.fillRect(x, y + 2, 6, 4.5);
-    }
-  }
-  const img = ctx.getImageData(0, 0, size, size);
-  return { width: size, height: size, data: new Uint8Array(img.data.buffer) };
+function haversineM(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371000;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
 function makeCasePoly(c: MarketCase3D): Array<[number, number]> {
-  const r = 20;
+  const r = 19;
   const dLat = r / 111320;
   const dLon = r / (111320 * Math.max(Math.cos((c.lat * Math.PI) / 180), 0.5));
   return [
-    [c.lon - dLon, c.lat - dLat * 0.85],
-    [c.lon + dLon, c.lat - dLat * 0.85],
-    [c.lon + dLon, c.lat + dLat * 0.85],
-    [c.lon - dLon, c.lat + dLat * 0.85],
-    [c.lon - dLon, c.lat - dLat * 0.85],
+    [c.lon - dLon * 0.85, c.lat - dLat * 0.72],
+    [c.lon + dLon * 0.85, c.lat - dLat * 0.72],
+    [c.lon + dLon * 0.85, c.lat + dLat * 0.72],
+    [c.lon - dLon * 0.85, c.lat + dLat * 0.72],
+    [c.lon - dLon * 0.85, c.lat - dLat * 0.72],
   ];
+}
+
+function tierColor(tier: MarketCase3D["price_tier"]): string {
+  if (tier === "high") return "#EB6E5D";
+  if (tier === "low") return "#44B987";
+  return "#8699AC";
 }
 
 export default function NeighborhoodMap3D({
@@ -94,11 +100,14 @@ export default function NeighborhoodMap3D({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const poiMarkersRef = useRef<maplibregl.Marker[]>([]);
   const compMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const mrtMarkersRef = useRef<maplibregl.Marker[]>([]);
   const transitMarkersRef = useRef<maplibregl.Marker[]>([]);
   const avatarMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const routeRafRef = useRef<number>(0);
 
   const [category, setCategory] = useState<PoiCategory>("all");
   const [basemapIdx, setBasemapIdx] = useState(0);
+  const [styleSeq, setStyleSeq] = useState(0);
   const [is3D, setIs3D] = useState(true);
   const [showCompCases, setShowCompCases] = useState(true);
   const [selectedPoi, setSelectedPoi] = useState<PoiItem | null>(null);
@@ -126,8 +135,12 @@ export default function NeighborhoodMap3D({
     const pNoon = pick("market", 0) || pick("shopping", 0);
     const pAfternoon = pick("park", 0) || pick("school", 0);
     const pNight =
-      pois.find((p) => p.subType.includes("便利商店") || p.name.includes("7-Eleven") || p.name.includes("全家")) ||
-      pick("market", 1);
+      pois.find(
+        (p) =>
+          p.subType.includes("便利商店") ||
+          p.name.includes("7-Eleven") ||
+          p.name.includes("全家"),
+      ) || pick("market", 1);
 
     const persona = storySeed % 2 === 0 ? "郭小姐" : "陳先生";
     const steps: DayStoryStep[] = [];
@@ -166,279 +179,369 @@ export default function NeighborhoodMap3D({
     return steps;
   }, [pois, storySeed]);
 
-  const drawRouteToPoi = async (poi: PoiItem) => {
-    setSelectedPoi(poi);
-    onSelectPoi(poi);
-    const map = mapRef.current;
-    if (!map) return;
+  /**
+   * 畫出對標示範影片的「動態延伸金黃白邊圓點步行路線」＋沿路移動住戶標記
+   */
+  const drawRouteToCoords = useCallback(
+    async (targetName: string, toLat: number, toLon: number, fallbackMin: number, fallbackM: number) => {
+      const map = mapRef.current;
+      if (!map) return;
 
-    try {
-      const res = await fetch(
-        `/api/poi?mode=route&fromLat=${lat}&fromLon=${lon}&toLat=${poi.lat}&toLon=${poi.lon}`,
-      );
-      const data = (await res.json()) as {
-        coordinates?: Array<[number, number]>;
-        distanceM?: number;
-        walkMin?: number;
-      };
-      const coords = data.coordinates ?? [
-        [lon, lat],
-        [poi.lon, poi.lat],
-      ];
-      setRouteSummary({
-        poiName: poi.name,
-        walkMin: data.walkMin ?? poi.walkMin,
-        distanceM: data.distanceM ?? poi.distanceM,
-      });
+      cancelAnimationFrame(routeRafRef.current);
 
-      const src = map.getSource("walk-route") as maplibregl.GeoJSONSource | undefined;
-      if (src) {
-        src.setData({
-          type: "Feature",
-          geometry: { type: "LineString", coordinates: coords },
-          properties: {},
+      try {
+        const res = await fetch(
+          `/api/poi?mode=route&fromLat=${lat}&fromLon=${lon}&toLat=${toLat}&toLon=${toLon}`,
+        );
+        const data = (await res.json()) as {
+          coordinates?: Array<[number, number]>;
+          distanceM?: number;
+          walkMin?: number;
+        };
+        const coords: Array<[number, number]> =
+          Array.isArray(data.coordinates) && data.coordinates.length >= 2
+            ? data.coordinates
+            : [
+                [lon, lat],
+                [toLon, toLat],
+              ];
+        const walkMin = data.walkMin ?? fallbackMin;
+        const distanceM = data.distanceM ?? fallbackM;
+
+        setRouteSummary({ poiName: targetName, walkMin, distanceM });
+
+        // 沿路線平均採樣金黃白邊圓點
+        const sampledDots: Array<[number, number]> = [];
+        for (let i = 0; i < coords.length - 1; i++) {
+          const [x1, y1] = coords[i];
+          const [x2, y2] = coords[i + 1];
+          const segM = haversineM(y1, x1, y2, x2);
+          const steps = Math.max(1, Math.ceil(segM / 22));
+          for (let s = 0; s < steps; s++) {
+            const t = s / steps;
+            sampledDots.push([x1 + (x2 - x1) * t, y1 + (y2 - y1) * t]);
+          }
+        }
+        sampledDots.push(coords[coords.length - 1]);
+
+        const lineSrc = map.getSource("walk-route") as maplibregl.GeoJSONSource | undefined;
+        const dotSrc = map.getSource("walk-route-dots") as maplibregl.GeoJSONSource | undefined;
+
+        const bounds = new maplibregl.LngLatBounds();
+        for (const c of coords) bounds.extend(c);
+        map.fitBounds(bounds, {
+          padding: { top: 90, bottom: 215, left: 56, right: 56 },
+          pitch: 56,
+          bearing: -16,
+          duration: 850,
+        });
+
+        if (avatarMarkerRef.current) {
+          avatarMarkerRef.current.getElement().style.display = "block";
+          avatarMarkerRef.current.getElement().textContent = `🚶 走 ${walkMin} 分`;
+        }
+
+        const t0 = performance.now();
+        const animate = (now: number) => {
+          const dt = (now - t0) / 1000;
+          const pct = Math.min(1, dt / 0.8);
+          const count = Math.max(2, Math.floor(sampledDots.length * pct));
+          const partial = sampledDots.slice(0, count);
+
+          lineSrc?.setData({
+            type: "Feature",
+            geometry: { type: "LineString", coordinates: partial },
+            properties: {},
+          });
+          dotSrc?.setData({
+            type: "FeatureCollection",
+            features: partial.map((pt) => ({
+              type: "Feature",
+              geometry: { type: "Point", coordinates: pt },
+              properties: {},
+            })),
+          });
+
+          if (avatarMarkerRef.current) {
+            const loopT = (dt / 6.0) % 1;
+            const idx = Math.min(sampledDots.length - 1, Math.floor(loopT * sampledDots.length));
+            avatarMarkerRef.current.setLngLat(sampledDots[idx]);
+          }
+          routeRafRef.current = requestAnimationFrame(animate);
+        };
+        routeRafRef.current = requestAnimationFrame(animate);
+      } catch {
+        setRouteSummary({ poiName: targetName, walkMin: fallbackMin, distanceM: fallbackM });
+      }
+    },
+    [lat, lon],
+  );
+
+  const drawRouteToPoi = useCallback(
+    async (poi: PoiItem) => {
+      setSelectedPoi(poi);
+      onSelectPoi(poi);
+      await drawRouteToCoords(poi.name, poi.lat, poi.lon, poi.walkMin, poi.distanceM);
+    },
+    [drawRouteToCoords, onSelectPoi],
+  );
+
+  // 安裝所有自訂圖層（支援底圖切換後完整重建）
+  const attachOverlayLayers = useCallback(
+    (map: maplibregl.Map, mode: (typeof BASEMAP_MODES)[number]["id"]) => {
+      if (mode === "vector") {
+        beautifyCleanVectorStyle(map);
+      }
+
+      // 1. 完整雙北 8 條捷運彩線 + 車站小圓點
+      if (!map.getSource("mrt-all-lines")) {
+        map.addSource("mrt-all-lines", { type: "geojson", data: buildMrtLinesGeoJson() });
+      }
+      if (!map.getSource("mrt-all-stations")) {
+        map.addSource("mrt-all-stations", { type: "geojson", data: buildMrtStationsGeoJson() });
+      }
+      if (!map.getLayer("mrt-all-casing")) {
+        map.addLayer({
+          id: "mrt-all-casing",
+          type: "line",
+          source: "mrt-all-lines",
+          paint: { "line-color": "#ffffff", "line-width": 7, "line-opacity": 0.92 },
+        });
+      }
+      if (!map.getLayer("mrt-all-color")) {
+        map.addLayer({
+          id: "mrt-all-color",
+          type: "line",
+          source: "mrt-all-lines",
+          paint: { "line-color": ["get", "color"], "line-width": 3.8, "line-opacity": 0.95 },
+        });
+      }
+      if (!map.getLayer("mrt-all-dot")) {
+        map.addLayer({
+          id: "mrt-all-dot",
+          type: "circle",
+          source: "mrt-all-stations",
+          paint: {
+            "circle-radius": 5.5,
+            "circle-color": "#ffffff",
+            "circle-stroke-color": ["get", "color"],
+            "circle-stroke-width": 2.6,
+          },
         });
       }
 
-      if (avatarMarkerRef.current && coords.length >= 2) {
-        const mid = coords[Math.floor(coords.length * 0.55)];
-        avatarMarkerRef.current.setLngLat(mid);
+      // 2. 周邊真實 3D 鄰棟灰模（疊加 API 補充的近鄰建築）
+      const nbFeatures = neighbors.map((nb) => ({
+        type: "Feature" as const,
+        geometry: { type: "Polygon" as const, coordinates: [nb.polygon] },
+        properties: { height: nb.heightM },
+      }));
+      if (!map.getSource("neighbors-3d")) {
+        map.addSource("neighbors-3d", {
+          type: "geojson",
+          data: { type: "FeatureCollection", features: nbFeatures },
+        });
+      }
+      if (!map.getLayer("neighbors-extrusion")) {
+        map.addLayer({
+          id: "neighbors-extrusion",
+          type: "fill-extrusion",
+          source: "neighbors-3d",
+          paint: {
+            "fill-extrusion-color": "#CFD8E3",
+            "fill-extrusion-height": ["get", "height"],
+            "fill-extrusion-base": 0,
+            "fill-extrusion-opacity": 0.8,
+            "fill-extrusion-vertical-gradient": true,
+          },
+        });
       }
 
-      const bounds = new maplibregl.LngLatBounds();
-      for (const c of coords) bounds.extend(c);
-      map.fitBounds(bounds, {
-        padding: { top: 90, bottom: 210, left: 50, right: 50 },
-        pitch: 54,
-        duration: 900,
-      });
-    } catch {
-      setRouteSummary({ poiName: poi.name, walkMin: poi.walkMin, distanceM: poi.distanceM });
-    }
-  };
+      // 3. 主角建案（琥珀金）+ 周邊 2.8km 競品（珊瑚紅／翡翠綠／銀灰）三層立體玻璃 3D 大樓
+      const d = 0.00014;
+      const heroItems = [-0.0002, 0, 0.0002].map((dx, idx) => ({
+        case_key: `${project.case_key}_${idx}`,
+        ring: [
+          [lon + dx - d * 0.62, lat - d * 0.72],
+          [lon + dx + d * 0.62, lat - d * 0.72],
+          [lon + dx + d * 0.62, lat + d * 0.72],
+          [lon + dx - d * 0.62, lat + d * 0.72],
+          [lon + dx - d * 0.62, lat - d * 0.72],
+        ] as Array<[number, number]>,
+        floors: maxFloor,
+        price_tier: "hero" as const,
+        color: "#D9A43D",
+      }));
+
+      const compItems = nearbyCases.map((c) => ({
+        case_key: c.case_key,
+        ring: makeCasePoly(c),
+        floors: c.floors,
+        price_tier: c.price_tier,
+        color: tierColor(c.price_tier),
+      }));
+
+      const layered = buildLayeredBuildingFeatures([...compItems, ...heroItems]);
+
+      if (!map.getSource("nb-bodies")) {
+        map.addSource("nb-bodies", { type: "geojson", data: layered.bodies });
+      }
+      if (!map.getSource("nb-bands")) {
+        map.addSource("nb-bands", { type: "geojson", data: layered.bands });
+      }
+      if (!map.getSource("nb-roofs")) {
+        map.addSource("nb-roofs", { type: "geojson", data: layered.roofs });
+      }
+      if (!map.getLayer("nb-3d-body")) {
+        map.addLayer({
+          id: "nb-3d-body",
+          type: "fill-extrusion",
+          source: "nb-bodies",
+          paint: {
+            "fill-extrusion-color": ["get", "color"],
+            "fill-extrusion-height": ["get", "height_m"],
+            "fill-extrusion-base": 0,
+            "fill-extrusion-opacity": 0.92,
+            "fill-extrusion-vertical-gradient": true,
+          },
+        });
+      }
+      if (!map.getLayer("nb-3d-bands")) {
+        map.addLayer({
+          id: "nb-3d-bands",
+          type: "fill-extrusion",
+          source: "nb-bands",
+          paint: {
+            "fill-extrusion-color": "#FFFFFF",
+            "fill-extrusion-base": ["get", "base_m"],
+            "fill-extrusion-height": ["get", "height_m"],
+            "fill-extrusion-opacity": 0.44,
+          },
+        });
+      }
+      if (!map.getLayer("nb-3d-roof")) {
+        map.addLayer({
+          id: "nb-3d-roof",
+          type: "fill-extrusion",
+          source: "nb-roofs",
+          paint: {
+            "fill-extrusion-color": "#F8FAFC",
+            "fill-extrusion-base": ["get", "base_m"],
+            "fill-extrusion-height": ["get", "height_m"],
+            "fill-extrusion-opacity": 0.8,
+          },
+        });
+      }
+
+      // 4. 金黃白邊圓點步行導航路線圖層
+      if (!map.getSource("walk-route")) {
+        map.addSource("walk-route", {
+          type: "geojson",
+          data: { type: "FeatureCollection", features: [] },
+        });
+      }
+      if (!map.getSource("walk-route-dots")) {
+        map.addSource("walk-route-dots", {
+          type: "geojson",
+          data: { type: "FeatureCollection", features: [] },
+        });
+      }
+      if (!map.getLayer("walk-route-casing")) {
+        map.addLayer({
+          id: "walk-route-casing",
+          type: "line",
+          source: "walk-route",
+          paint: { "line-color": "#ffffff", "line-width": 9, "line-opacity": 0.9 },
+        });
+      }
+      if (!map.getLayer("walk-route-line")) {
+        map.addLayer({
+          id: "walk-route-line",
+          type: "line",
+          source: "walk-route",
+          paint: {
+            "line-color": "#F59E0B",
+            "line-width": 4,
+            "line-dasharray": [1.2, 1.2],
+          },
+        });
+      }
+      if (!map.getLayer("walk-route-dots-layer")) {
+        map.addLayer({
+          id: "walk-route-dots-layer",
+          type: "circle",
+          source: "walk-route-dots",
+          paint: {
+            "circle-radius": 4.4,
+            "circle-color": "#FBBF24",
+            "circle-stroke-color": "#FFFFFF",
+            "circle-stroke-width": 2.2,
+          },
+        });
+      }
+
+      setStyleSeq((n) => n + 1);
+    },
+    [lat, lon, maxFloor, nearbyCases, neighbors, project.case_key],
+  );
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: {
-        version: 8,
-        sources: {
-          emap2: {
-            type: "raster",
-            tiles: [
-              "https://wmts.nlsc.gov.tw/wmts/EMAP2/default/GoogleMapsCompatible/{z}/{y}/{x}",
-            ],
-            tileSize: 256,
-            attribution: "內政部國土測繪中心",
-          },
-          nlsc: {
-            type: "raster",
-            tiles: [
-              "https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}",
-            ],
-            tileSize: 256,
-            attribution: "內政部國土測繪中心",
-          },
-          sat: {
-            type: "raster",
-            tiles: [
-              "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-            ],
-            tileSize: 256,
-            attribution: "Esri World Imagery",
-          },
-        },
-        layers: [
-          {
-            id: "emap2-layer",
-            type: "raster",
-            source: "emap2",
-            layout: { visibility: "visible" },
-            paint: { "raster-brightness-min": 0.06, "raster-contrast": -0.06 },
-          },
-          { id: "nlsc-layer", type: "raster", source: "nlsc", layout: { visibility: "none" } },
-          { id: "sat-layer", type: "raster", source: "sat", layout: { visibility: "none" } },
-        ],
-      },
+      style: CLEAN_VECTOR_STYLE_URL,
       center: [lon, lat],
       zoom: 15.1,
-      pitch: 56,
+      pitch: 58,
       bearing: -16,
       canvasContextAttributes: { antialias: true },
-      maxPitch: 72,
+      maxPitch: 74,
     });
 
     map.on("load", () => {
-      let hasPattern = false;
-      try {
-        map.addImage("win-high", makeWindowPattern("#E76D5E", "rgba(255,235,230,0.48)"));
-        map.addImage("win-low", makeWindowPattern("#4BB787", "rgba(225,255,242,0.46)"));
-        map.addImage("win-none", makeWindowPattern("#8397A8", "rgba(235,244,252,0.42)"));
-        map.addImage("win-hero", makeWindowPattern("#D4A644", "rgba(255,247,222,0.55)"));
-        hasPattern = true;
-      } catch {
-        hasPattern = false;
-      }
-
-      // 1. 完整雙北 8 條捷運彩線 + 車站小圓點
-      map.addSource("mrt-all-lines", { type: "geojson", data: buildMrtLinesGeoJson() });
-      map.addSource("mrt-all-stations", { type: "geojson", data: buildMrtStationsGeoJson() });
-      map.addLayer({
-        id: "mrt-all-casing",
-        type: "line",
-        source: "mrt-all-lines",
-        paint: { "line-color": "#ffffff", "line-width": 6.5, "line-opacity": 0.9 },
-      });
-      map.addLayer({
-        id: "mrt-all-color",
-        type: "line",
-        source: "mrt-all-lines",
-        paint: { "line-color": ["get", "color"], "line-width": 3.5, "line-opacity": 0.95 },
-      });
-      map.addLayer({
-        id: "mrt-all-dot",
-        type: "circle",
-        source: "mrt-all-stations",
-        paint: {
-          "circle-radius": 5,
-          "circle-color": "#ffffff",
-          "circle-stroke-color": ["get", "color"],
-          "circle-stroke-width": 2.6,
-        },
-      });
-
-      // 2. 周邊真實 3D 鄰棟灰模
-      const nbFeatures = neighbors.map((nb) => ({
-        type: "Feature" as const,
-        geometry: { type: "Polygon" as const, coordinates: [nb.polygon] },
-        properties: { height: nb.heightM },
-      }));
-      map.addSource("neighbors-3d", {
-        type: "geojson",
-        data: { type: "FeatureCollection", features: nbFeatures },
-      });
-      map.addLayer({
-        id: "neighbors-extrusion",
-        type: "fill-extrusion",
-        source: "neighbors-3d",
-        paint: {
-          "fill-extrusion-color": "#d5dde8",
-          "fill-extrusion-height": ["get", "height"],
-          "fill-extrusion-base": 0,
-          "fill-extrusion-opacity": 0.82,
-          "fill-extrusion-vertical-gradient": true,
-        },
-      });
-
-      // 3. 周邊 2.8km 內同區雙北實登競品 3D 紅／綠玻璃大樓
-      const compFeats = nearbyCases.map((c) => ({
-        type: "Feature" as const,
-        geometry: { type: "Polygon" as const, coordinates: [makeCasePoly(c)] },
-        properties: {
-          case_key: c.case_key,
-          height_m: Math.round(c.floors * 3.5),
-          price_tier: c.price_tier,
-        },
-      }));
-      map.addSource("comp-3d", {
-        type: "geojson",
-        data: { type: "FeatureCollection", features: compFeats },
-      });
-      (["high", "low", "none"] as const).forEach((tier) => {
-        const fallbackHex = tier === "high" ? "#E76D5E" : tier === "low" ? "#4BB787" : "#8397A8";
-        map.addLayer({
-          id: `comp-3d-${tier}`,
-          type: "fill-extrusion",
-          source: "comp-3d",
-          filter: ["==", ["get", "price_tier"], tier],
-          paint: {
-            ...(hasPattern
-              ? { "fill-extrusion-pattern": `win-${tier}` }
-              : { "fill-extrusion-color": fallbackHex }),
-            "fill-extrusion-height": ["get", "height_m"],
-            "fill-extrusion-base": 0,
-            "fill-extrusion-opacity": 0.88,
-            "fill-extrusion-vertical-gradient": true,
-          },
-        });
-      });
-
-      // 4. 主角建案 3D 琥珀金玻璃大樓
-      const d = 0.00014;
-      const heroPolys = [-0.00022, 0, 0.00022].map((dx) => ({
-        type: "Feature" as const,
-        geometry: {
-          type: "Polygon" as const,
-          coordinates: [
-            [
-              [lon + dx - d * 0.65, lat - d * 0.75],
-              [lon + dx + d * 0.65, lat - d * 0.75],
-              [lon + dx + d * 0.65, lat + d * 0.75],
-              [lon + dx - d * 0.65, lat + d * 0.75],
-              [lon + dx - d * 0.65, lat - d * 0.75],
-            ],
-          ],
-        },
-        properties: { height: maxFloor * 3.5 },
-      }));
-      map.addSource("hero-building", {
-        type: "geojson",
-        data: { type: "FeatureCollection", features: heroPolys },
-      });
-      map.addLayer({
-        id: "hero-extrusion",
-        type: "fill-extrusion",
-        source: "hero-building",
-        paint: {
-          ...(hasPattern
-            ? { "fill-extrusion-pattern": "win-hero" }
-            : { "fill-extrusion-color": "#D4A644" }),
-          "fill-extrusion-height": ["get", "height"],
-          "fill-extrusion-base": 0,
-          "fill-extrusion-opacity": 0.96,
-          "fill-extrusion-vertical-gradient": true,
-        },
-      });
-
-      // 5. 步行導航虛線圖層
-      map.addSource("walk-route", {
-        type: "geojson",
-        data: { type: "FeatureCollection", features: [] },
-      });
-      map.addLayer({
-        id: "walk-route-casing",
-        type: "line",
-        source: "walk-route",
-        paint: { "line-color": "#1e293b", "line-width": 7, "line-opacity": 0.35 },
-      });
-      map.addLayer({
-        id: "walk-route-line",
-        type: "line",
-        source: "walk-route",
-        paint: {
-          "line-color": "#f59e0b",
-          "line-width": 4.5,
-          "line-dasharray": [1.6, 1.1],
-        },
-      });
+      attachOverlayLayers(map, "vector");
 
       // 主角案名標籤
       const heroEl = document.createElement("div");
       heroEl.className = "map-hero-pin";
       heroEl.textContent = `${project.display_name || project.case_key} · ${maxFloor}F`;
-      new maplibregl.Marker({ element: heroEl, anchor: "bottom", offset: [0, -14] })
+      new maplibregl.Marker({ element: heroEl, anchor: "bottom", offset: [0, -18] })
         .setLngLat([lon, lat])
         .addTo(map);
 
       // 捷運即時列車（沿最近兩座真實捷運站折線滑動）
-      const mrtPois = pois.filter((p) => p.category === "transport" && p.subType.includes("捷運"));
+      const nearMrts = [...TAIPEI_MRT_STATIONS]
+        .sort((a, b) => haversineM(lat, lon, a.lat, a.lon) - haversineM(lat, lon, b.lat, b.lon))
+        .slice(0, 6);
+
+      // 為周邊 6 座最近捷運站掛上「可點擊的彩色捷運站牌」— 點一下立刻畫出金黃圓點步行路線！
+      mrtMarkersRef.current.forEach((m) => m.remove());
+      mrtMarkersRef.current = [];
+      for (const st of nearMrts) {
+        const approxM = Math.round(haversineM(lat, lon, st.lat, st.lon) * 1.2);
+        const approxMin = Math.max(1, Math.round(approxM / 72));
+        const el = document.createElement("button");
+        el.type = "button";
+        el.className = "mrt-station-pill";
+        el.style.borderColor = st.lineColor;
+        el.innerHTML = `<span class="mrt-code" style="background:${st.lineColor}">${st.code}</span><span>${st.name.replace(/站$/, "")}</span><em>走${approxMin}分</em>`;
+        el.onclick = (ev) => {
+          ev.stopPropagation();
+          setSimulatingDay(false);
+          void drawRouteToCoords(`${st.line} ${st.name}`, st.lat, st.lon, approxMin, approxM);
+        };
+        const mk = new maplibregl.Marker({ element: el, anchor: "center" })
+          .setLngLat([st.lon, st.lat])
+          .addTo(map);
+        mrtMarkersRef.current.push(mk);
+      }
+
       const railLine: Array<[number, number]> =
-        mrtPois.length >= 2
+        nearMrts.length >= 2
           ? [
-              [mrtPois[0].lon, mrtPois[0].lat],
-              [mrtPois[1].lon, mrtPois[1].lat],
+              [nearMrts[0].lon, nearMrts[0].lat],
+              [nearMrts[1].lon, nearMrts[1].lat],
             ]
           : [
               [lon - 0.008, lat - 0.004],
@@ -462,7 +565,9 @@ export default function NeighborhoodMap3D({
       avEl.className = "avatar-pin";
       avEl.textContent = "🚶 住戶動線";
       avEl.style.display = "none";
-      avatarMarkerRef.current = new maplibregl.Marker({ element: avEl }).setLngLat([lon, lat]).addTo(map);
+      avatarMarkerRef.current = new maplibregl.Marker({ element: avEl })
+        .setLngLat([lon, lat])
+        .addTo(map);
 
       let rafId = 0;
       const startTime = performance.now();
@@ -496,47 +601,65 @@ export default function NeighborhoodMap3D({
       map.once("remove", () => cancelAnimationFrame(rafId));
     });
 
+    map.on("click", "mrt-all-dot", (e) => {
+      const feat = e.features?.[0];
+      if (!feat) return;
+      const sName = String(feat.properties?.name ?? "");
+      const st = TAIPEI_MRT_STATIONS.find((x) => x.name === sName);
+      if (!st) return;
+      const approxM = Math.round(haversineM(lat, lon, st.lat, st.lon) * 1.2);
+      const approxMin = Math.max(1, Math.round(approxM / 72));
+      setSimulatingDay(false);
+      void drawRouteToCoords(`${st.line} ${st.name}`, st.lat, st.lon, approxMin, approxM);
+    });
+
     mapRef.current = map;
     return () => {
+      cancelAnimationFrame(routeRafRef.current);
       compMarkersRef.current.forEach((m) => m.remove());
+      mrtMarkersRef.current.forEach((m) => m.remove());
+      poiMarkersRef.current.forEach((m) => m.remove());
+      transitMarkersRef.current.forEach((m) => m.remove());
       map.remove();
       mapRef.current = null;
     };
-  }, [lat, lon, maxFloor, project.case_key, project.display_name, neighbors, nearbyCases, pois]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lat, lon, maxFloor, project.case_key, project.display_name]);
 
-  // 顯示或隱藏周邊紅／綠 3D 競品實登標籤
+  // 周邊紅／綠 3D 競品實登標籤（帶樓頂空心圓點 ○）
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || styleSeq === 0) return;
     compMarkersRef.current.forEach((m) => m.remove());
     compMarkersRef.current = [];
     if (!showCompCases) return;
 
-    for (const c of nearbyCases.slice(0, 14)) {
+    for (const c of nearbyCases.slice(0, 12)) {
       const el = document.createElement("button");
       el.type = "button";
       el.className = `mkt-badge mkt-${c.price_tier}`;
       el.innerHTML = c.avg_unit_price
-        ? `<span>${c.case_key}</span><b>${c.avg_unit_price.toFixed(1)}</b><small>萬</small>`
-        : `<span>${c.case_key}</span><small>${c.floors}F</small>`;
+        ? `<div class="mkt-badge-pill"><span>${c.case_key}</span><b>${c.avg_unit_price.toFixed(1)}</b><small>萬</small></div><i class="mkt-badge-dot"></i>`
+        : `<div class="mkt-badge-pill"><span>${c.case_key}</span><small>${c.floors}F</small></div><i class="mkt-badge-dot"></i>`;
       el.onclick = (ev) => {
         ev.stopPropagation();
         router.push(`/view/${encodeURIComponent(c.case_key)}`);
       };
-      const mk = new maplibregl.Marker({ element: el, anchor: "bottom", offset: [0, -8] })
+      const mk = new maplibregl.Marker({ element: el, anchor: "bottom", offset: [0, -12] })
         .setLngLat([c.lon, c.lat])
         .addTo(map);
       compMarkersRef.current.push(mk);
     }
-  }, [nearbyCases, showCompCases, router]);
+  }, [styleSeq, nearbyCases, showCompCases, router]);
 
+  // 生活圈 POI 標記（排除已獨立掛膠囊的捷運站，避免重疊）
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || styleSeq === 0) return;
     for (const m of poiMarkersRef.current) m.remove();
     poiMarkersRef.current = [];
 
-    for (const poi of filteredPois.slice(0, 20)) {
+    for (const poi of filteredPois.filter((p) => p.subType !== "捷運站").slice(0, 16)) {
       const el = document.createElement("button");
       el.type = "button";
       el.className = `poi-pin ${selectedPoi?.id === poi.id ? "active" : ""}`;
@@ -550,51 +673,50 @@ export default function NeighborhoodMap3D({
         .addTo(map);
       poiMarkersRef.current.push(mk);
     }
-  }, [filteredPois, selectedPoi]);
+  }, [styleSeq, filteredPois, selectedPoi, drawRouteToPoi]);
 
+  // AI 顧問問交通／急診切過來時，等 styleSeq 就緒後 100% 必畫出步行路線！
   useEffect(() => {
-    if (!activeRoutePoiId) return;
+    if (!activeRoutePoiId || styleSeq === 0) return;
     const match = pois.find((p) => p.id === activeRoutePoiId);
     if (match) {
       setSimulatingDay(false);
       void drawRouteToPoi(match);
     }
-  }, [activeRoutePoiId, pois]);
+  }, [activeRoutePoiId, pois, styleSeq, drawRouteToPoi]);
 
   useEffect(() => {
-    if (simulateTrigger > 0 && dayStories.length > 0) {
+    if (simulateTrigger > 0 && styleSeq > 0 && dayStories.length > 0) {
       setSimulatingDay(true);
       setDayStepIdx(dayStories.length - 1);
-      if (avatarMarkerRef.current) avatarMarkerRef.current.getElement().style.display = "block";
       void drawRouteToPoi(dayStories[dayStories.length - 1].poi);
     }
-  }, [simulateTrigger]);
+  }, [simulateTrigger, styleSeq, dayStories, drawRouteToPoi]);
 
   useEffect(() => {
-    if (!simulatingDay) {
-      if (avatarMarkerRef.current) avatarMarkerRef.current.getElement().style.display = "none";
-      return;
-    }
+    if (!simulatingDay) return;
     const step = dayStories[dayStepIdx];
     if (step) {
-      if (avatarMarkerRef.current) {
-        avatarMarkerRef.current.getElement().style.display = "block";
-        avatarMarkerRef.current.getElement().textContent = `🚶 ${step.period}動線`;
-      }
       void drawRouteToPoi(step.poi);
     }
-  }, [simulatingDay, dayStepIdx, dayStories]);
+  }, [simulatingDay, dayStepIdx, dayStories, drawRouteToPoi]);
 
   const cycleBasemap = () => {
     const map = mapRef.current;
     if (!map) return;
-    const next = (basemapIdx + 1) % BASEMAPS.length;
-    setBasemapIdx(next);
-    BASEMAPS.forEach((bm, i) => {
-      if (map.getLayer(bm.id)) {
-        map.setLayoutProperty(bm.id, "visibility", i === next ? "visible" : "none");
-      }
+    const nextIdx = (basemapIdx + 1) % BASEMAP_MODES.length;
+    const nextMode = BASEMAP_MODES[nextIdx].id;
+    setBasemapIdx(nextIdx);
+    const targetStyle =
+      nextMode === "vector"
+        ? CLEAN_VECTOR_STYLE_URL
+        : nextMode === "nlsc"
+        ? NLSC_RASTER_STYLE
+        : SAT_RASTER_STYLE;
+    map.once("style.load", () => {
+      attachOverlayLayers(map, nextMode);
     });
+    map.setStyle(targetStyle);
   };
 
   const toggle3D = () => {
@@ -602,7 +724,22 @@ export default function NeighborhoodMap3D({
     if (!map) return;
     const next = !is3D;
     setIs3D(next);
-    map.easeTo({ pitch: next ? 56 : 0, bearing: next ? -16 : 0, duration: 650 });
+    map.easeTo({ pitch: next ? 58 : 0, bearing: next ? -16 : 0, duration: 650 });
+  };
+
+  const clearRoute = () => {
+    cancelAnimationFrame(routeRafRef.current);
+    setRouteSummary(null);
+    setSelectedPoi(null);
+    if (avatarMarkerRef.current) avatarMarkerRef.current.getElement().style.display = "none";
+    const lineSrc = mapRef.current?.getSource("walk-route") as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    const dotSrc = mapRef.current?.getSource("walk-route-dots") as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    lineSrc?.setData({ type: "FeatureCollection", features: [] });
+    dotSrc?.setData({ type: "FeatureCollection", features: [] });
   };
 
   const activeStep = dayStories[dayStepIdx];
@@ -620,7 +757,7 @@ export default function NeighborhoodMap3D({
         </button>
         <button type="button" className="map-fab" onClick={cycleBasemap} title="切換底圖">
           <Layers size={16} />
-          <span>{BASEMAPS[basemapIdx].label}</span>
+          <span>{BASEMAP_MODES[basemapIdx].label}</span>
         </button>
         {nearbyCases.length > 0 ? (
           <button
@@ -642,18 +779,7 @@ export default function NeighborhoodMap3D({
               步行約 {routeSummary.walkMin} 分鐘（{routeSummary.distanceM.toLocaleString()} 公尺）
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setRouteSummary(null);
-              setSelectedPoi(null);
-              const src = mapRef.current?.getSource("walk-route") as
-                | maplibregl.GeoJSONSource
-                | undefined;
-              src?.setData({ type: "FeatureCollection", features: [] });
-            }}
-            aria-label="清除路線"
-          >
+          <button type="button" onClick={clearRoute} aria-label="清除路線">
             <X size={14} />
           </button>
         </div>
@@ -684,7 +810,10 @@ export default function NeighborhoodMap3D({
               <button
                 type="button"
                 className="sim-close-btn"
-                onClick={() => setSimulatingDay(false)}
+                onClick={() => {
+                  setSimulatingDay(false);
+                  clearRoute();
+                }}
                 aria-label="結束模擬一天"
               >
                 <X size={16} />
@@ -706,7 +835,7 @@ export default function NeighborhoodMap3D({
             ))}
           </div>
           <p className="sim-footnote">
-            動線與距離依公開圖資及 145+ 站雙北捷運標準座標試算，實際步行與班次以現場為準。
+            動線與距離依公開街道圖資及 145+ 站雙北捷運標準座標試算，實際步行與班次以現場為準。
           </p>
         </div>
       ) : (
@@ -739,7 +868,7 @@ export default function NeighborhoodMap3D({
 
           <div className="poi-hint">
             <Sparkles size={12} />
-            點地標看真實步行路線，點周邊紅／綠 3D 實登大樓可直接切換賞屋
+            點地圖上任一捷運站或下方地標，即刻畫出真實街道步行路線示意
           </div>
 
           <div className="poi-cards-scroll">
