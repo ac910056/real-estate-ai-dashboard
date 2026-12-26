@@ -4776,14 +4776,17 @@ with tab1:
                                 su = s_piv[s_piv["橫軸戶別"] == u]
                                 s_area_row[u] = f"{(su['建坪'] - su.get('車位坪', 0)).mean():.1f}坪" if not su.empty else "-"
                                 s_price_row[u] = f"{su['總價(萬)'].mean():,.0f}萬" if not su.empty else "-"
-                                s_grid[u] = [
-                                    (
-                                        ("115*" if ("2026" in str(r0["交易年月"]) or "115" in str(r0["交易年月"])) else "")
-                                        + f"{r0['扣車位單價']:.2f}萬"
-                                    ) if len(r_hit := su[su["樓層數"] == f].sort_values("交易年月", ascending=False)) > 0 else ""
-                                    for f in range(s_max_f, 0, -1)
-                                    for r0 in ([r_hit.iloc[0]] if len(r_hit) > 0 else [])
-                                ]
+                                col_cells = []
+                                for f in range(s_max_f, 0, -1):
+                                    r_hit = su[su["樓層數"] == f].sort_values("交易年月", ascending=False)
+                                    if len(r_hit) > 0:
+                                        r0 = r_hit.iloc[0]
+                                        ym_s = str(r0["交易年月"])
+                                        flag_s = "115*" if ("2026" in ym_s or "115" in ym_s) else ""
+                                        col_cells.append(f"{flag_s}{float(r0['扣車位單價']):.2f}萬")
+                                    else:
+                                        col_cells.append("")
+                                s_grid[u] = col_cells
                             s_mat = pd.DataFrame(s_grid, index=[f"{f}F" for f in range(s_max_f, 0, -1)]) if s_units else pd.DataFrame()
                             m_ref = media_meta.get(cn) or {}
                             p_path = _ensure_local_media_file(m_ref.get("perspective", ""), cn, "perspective")
