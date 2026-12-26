@@ -3937,6 +3937,11 @@ def run_full_sync(current_roc):
         else:
             st.caption("※ 台北使照/建照 XML 目前無回傳（沿用既有快取／Supabase）。")
 
+        _macro_fetch_rss.clear()
+        macro_updated = _macro_refresh_all(_macro_load_cache())
+        st.session_state["last_macro_status"] = macro_updated.get("status", {})
+        ok_cnt = sum(1 for v in macro_updated.get("status", {}).values() if v)
+        st.success(f"✅ 總體與房市指標同步完成（{ok_cnt}/{len(MACRO_PAGES)} 項已更新）")
 
 for key, path in [
     ("live_df", CACHE_FILE),
