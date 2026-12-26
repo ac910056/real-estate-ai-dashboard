@@ -12,6 +12,8 @@
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
     "@supabase/supabase-js": "^2.121.0",
+    "lucide-react": "^1.96.0",
+    "maplibre-gl": "^6.23.1",
     "next": "^15.5.31",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
