@@ -137,38 +137,52 @@ export function rocYearToAdBounds(yearKey: string): { gte: string; lte: string }
   return { gte: `${ad}-01`, lte: `${ad}-12` };
 }
 
+export type DealTypeFilter = "presale" | "existing" | "all";
+
+export function normalizeDealType(raw?: string | null): DealTypeFilter {
+  if (raw === "existing" || raw === "成屋") return "existing";
+  if (raw === "all" || raw === "全部") return "all";
+  return "presale";
+}
+
 export async function listMarketCases(
   yearKey = "all",
   force = false,
+  dealTypeRaw: string = "presale",
 ): Promise<{
   cases: MarketCase3D[];
   districtAvg: Record<string, number>;
   year: string;
+  dealType: DealTypeFilter;
   availableYears: string[];
 }> {
   const normYear = yearKey && yearKey !== "all" ? String(yearKey).trim() : "all";
+  const dealType = normalizeDealType(dealTypeRaw);
+  const cacheKey = `${normYear}__${dealType}`;
   if (!isSupabaseConfigured || !supabase) {
-    return { cases: [], districtAvg: {}, year: normYear, availableYears: ["115", "114"] };
+    return { cases: [], districtAvg: {}, year: normYear, dealType, availableYears: ["115", "114"] };
   }
-  const cached = _marketCacheByYear.get(normYear);
+  const cached = _marketCacheByYear.get(cacheKey);
   if (!force && cached && Date.now() - cached.at < 300_000) {
     return {
       cases: cached.items,
       districtAvg: cached.districtAvg,
       year: normYear,
+      dealType,
       availableYears: cached.availableYears,
     };
   }
 
   const bounds = rocYearToAdBounds(normYear);
   const sb = supabase;
+  const dbDealType = dealType === "presale" ? "預售" : dealType === "existing" ? "成屋" : null;
 
-  // 1) 平行取得精準座標 + 建案主檔 + 該年度預售實登總筆數
+  // 1) 平行取得精準座標 + 建案主檔 + 該年度實登總筆數
   let countQuery = sb
     .from("lvr_transactions")
     .select("id", { count: "exact", head: true })
-    .eq("deal_type", "預售")
     .neq("is_excluded", "是");
+  if (dbDealType) countQuery = countQuery.eq("deal_type", dbDealType);
   if (bounds) {
     countQuery = countQuery.gte("ym", bounds.gte).lte("ym", bounds.lte);
   }
@@ -195,24 +209,67 @@ export async function listMarketCases(
     countQuery,
   ]);
 
-  // 2) 全量分頁平行抓取該年度所有預售實登（每頁 1,000 筆，最多 30 頁 = 30,000 筆）
-  const totalCount = Math.min(countRes.count ?? 26000, 30000);
-  const pages = Math.max(1, Math.ceil(totalCount / 1000));
-  const pagePromises = Array.from({ length: pages }, (_, p) => {
-    let q = sb
-      .from("lvr_transactions")
-      .select("case_name, district, net_unit_price, total_floors, ym")
-      .eq("deal_type", "預售")
-      .neq("is_excluded", "是")
-      .order("id", { ascending: true })
-      .range(p * 1000, p * 1000 + 999);
-    if (bounds) {
-      q = q.gte("ym", bounds.gte).lte("ym", bounds.lte);
+  const geoMap = new Map<string, Record<string, unknown>>();
+  for (const g of [...(geoRes1.data ?? []), ...(geoRes2.data ?? [])]) {
+    const rec = g as Record<string, unknown>;
+    const ck = String(rec.case_key ?? "").trim();
+    if (ck && !ck.includes("?")) geoMap.set(ck, rec);
+  }
+
+  // 2) 預售全量分頁計算全區均價；成屋／全部針對精準定位建案以 80 案分批查詢（1秒內完成）
+  let lvrRows: Array<Record<string, unknown>> = [];
+  if (dealType === "presale") {
+    const totalCount = Math.min(countRes.count ?? 26000, 30000);
+    const pages = Math.max(1, Math.ceil(totalCount / 1000));
+    const pagePromises = Array.from({ length: pages }, (_, p) => {
+      let q = sb
+        .from("lvr_transactions")
+        .select("case_name, district, net_unit_price, total_floors, ym")
+        .eq("deal_type", "預售")
+        .neq("is_excluded", "是")
+        .order("id", { ascending: true })
+        .range(p * 1000, p * 1000 + 999);
+      if (bounds) {
+        q = q.gte("ym", bounds.gte).lte("ym", bounds.lte);
+      }
+      return q;
+    });
+    const pageResults = await Promise.all(pagePromises);
+    lvrRows = pageResults.flatMap((r) => (r.data ?? []) as Array<Record<string, unknown>>);
+  } else {
+    const allKeys = Array.from(geoMap.keys());
+    const chunks: string[][] = [];
+    for (let i = 0; i < allKeys.length; i += 80) {
+      chunks.push(allKeys.slice(i, i + 80));
     }
-    return q;
-  });
-  const pageResults = await Promise.all(pagePromises);
-  const lvrRows = pageResults.flatMap((r) => r.data ?? []);
+    const batchResults: Array<Record<string, unknown>> = [];
+    for (let b = 0; b < chunks.length; b += 6) {
+      const slice = chunks.slice(b, b + 6);
+      const resList = await Promise.all(
+        slice.map(async (keys) => {
+          const outChunk: Array<Record<string, unknown>> = [];
+          for (let page = 0; page < 4; page++) {
+            let q = sb
+              .from("lvr_transactions")
+              .select("case_name, district, net_unit_price, total_floors, ym")
+              .in("case_name", keys)
+              .neq("is_excluded", "是")
+              .order("id", { ascending: true })
+              .range(page * 1000, page * 1000 + 999);
+            if (dbDealType) q = q.eq("deal_type", dbDealType);
+            if (bounds) q = q.gte("ym", bounds.gte).lte("ym", bounds.lte);
+            const r = await q;
+            const rows = (r.data ?? []) as Array<Record<string, unknown>>;
+            outChunk.push(...rows);
+            if (rows.length < 1000) break;
+          }
+          return outChunk;
+        }),
+      );
+      for (const rows of resList) batchResults.push(...rows);
+    }
+    lvrRows = batchResults;
+  }
   const lvrByCase = new Map<
     string,
     { sum: number; cnt: number; totalCnt: number; floors: Map<number, number>; district: string }
@@ -259,13 +316,6 @@ export async function listMarketCases(
     const rec = p as Record<string, unknown>;
     const ck = String(rec.case_key ?? "").trim();
     if (ck) projMap.set(ck, rec);
-  }
-
-  const geoMap = new Map<string, Record<string, unknown>>();
-  for (const g of [...(geoRes1.data ?? []), ...(geoRes2.data ?? [])]) {
-    const rec = g as Record<string, unknown>;
-    const ck = String(rec.case_key ?? "").trim();
-    if (ck && !ck.includes("?")) geoMap.set(ck, rec);
   }
 
   const out: MarketCase3D[] = [];
@@ -338,8 +388,8 @@ export async function listMarketCases(
   out.sort((a, b) => b.tx_count - a.tx_count || (b.avg_unit_price ?? 0) - (a.avg_unit_price ?? 0));
 
   const availableYears = ["115", "114"];
-  _marketCacheByYear.set(normYear, { at: Date.now(), items: out, districtAvg, availableYears });
-  return { cases: out, districtAvg, year: normYear, availableYears };
+  _marketCacheByYear.set(cacheKey, { at: Date.now(), items: out, districtAvg, availableYears });
+  return { cases: out, districtAvg, year: normYear, dealType, availableYears };
 }
 
 /** 取得某座標周邊半徑內的雙北實登 3D 競品建案 */

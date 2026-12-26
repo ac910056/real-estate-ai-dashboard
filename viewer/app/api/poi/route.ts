@@ -20,7 +20,70 @@ const TAIPEI_HOSPITALS: Array<{ name: string; lat: number; lon: number; note: st
   { name: "淡水馬偕紀念醫院", lat: 25.1381, lon: 121.4614, note: "重度級急救責任醫院，急診 24 小時" },
   { name: "汐止國泰綜合醫院", lat: 25.0684, lon: 121.6633, note: "急救責任醫院，急診 24 小時" },
   { name: "新北市立土城醫院", lat: 24.9762, lon: 121.4480, note: "長庚經營急救責任醫院，急診 24 小時" },
+  { name: "宏仁醫院", lat: 25.0615, lon: 121.4847, note: "三重區域醫院" },
+  { name: "新泰綜合醫院", lat: 25.0372, lon: 121.4468, note: "新莊綜合醫院" },
+  { name: "板橋中興醫院", lat: 25.0176, lon: 121.4581, note: "板橋綜合醫院" },
+  { name: "耕莘醫院", lat: 24.9748, lon: 121.5356, note: "新店急救責任醫院" },
+  { name: "臺北市立聯合醫院陽明院區", lat: 25.1039, lon: 121.5318, note: "士林北投區域醫院" },
 ];
+
+type NearestAmenity = {
+  key: "park" | "hospital" | "elementary" | "junior" | "pxmart" | "seven11";
+  label: string;
+  icon: string;
+  color: string;
+  name: string;
+  lat: number;
+  lon: number;
+  distanceM: number;
+  walkMin: number;
+};
+
+const _nearestCache = new Map<string, { at: number; items: NearestAmenity[] }>();
+
+async function fetchOverpassWithFallback(query: string, timeoutMs = 8500): Promise<{
+  elements?: Array<{
+    id: number;
+    type: string;
+    lat?: number;
+    lon?: number;
+    center?: { lat: number; lon: number };
+    tags?: Record<string, string>;
+  }>;
+} | null> {
+  const endpoints = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+  ];
+  for (const ep of endpoints) {
+    try {
+      const res = await fetch(ep, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "User-Agent": "real-estate-ai-dashboard/1.0",
+        },
+        body: `data=${encodeURIComponent(query)}`,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.ok) {
+        return (await res.json()) as {
+          elements?: Array<{
+            id: number;
+            type: string;
+            lat?: number;
+            lon?: number;
+            center?: { lat: number; lon: number };
+            tags?: Record<string, string>;
+          }>;
+        };
+      }
+    } catch {
+      // try next mirror
+    }
+  }
+  return null;
+}
 
 function haversineM(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371000;
@@ -201,6 +264,123 @@ export async function GET(req: NextRequest) {
       walkMin: walkMinFromDist(straightM),
       source: "estimated",
     });
+  }
+
+  // 1.5 最近六大生活機能查詢（公園 / 醫院 / 國小 / 國中 / 全聯 / 7-ELEVEN）
+  if (mode === "nearest") {
+    const lat = Number(searchParams.get("lat"));
+    const lon = Number(searchParams.get("lon"));
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+      return NextResponse.json({ error: "invalid_coords" }, { status: 400 });
+    }
+    const cacheKey = `${lat.toFixed(4)},${lon.toFixed(4)}`;
+    const hit = _nearestCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < 1_800_000) {
+      return NextResponse.json({ items: hit.items, cached: true });
+    }
+
+    const q = `
+      [out:json][timeout:10];
+      (
+        node(around:1500,${lat},${lon})["leisure"="park"]["name"];
+        way(around:1500,${lat},${lon})["leisure"="park"]["name"];
+        node(around:2500,${lat},${lon})["amenity"="hospital"]["name"];
+        way(around:2500,${lat},${lon})["amenity"="hospital"]["name"];
+        node(around:2000,${lat},${lon})["amenity"="school"]["name"];
+        way(around:2000,${lat},${lon})["amenity"="school"]["name"];
+        node(around:1800,${lat},${lon})["name"~"全聯"];
+        way(around:1800,${lat},${lon})["name"~"全聯"];
+        node(around:1200,${lat},${lon})["shop"="convenience"]["name"~"7-ELEVEN|7-Eleven|7-11|統一超商|小7",i];
+        node(around:1200,${lat},${lon})["brand"~"7-Eleven",i];
+      );
+      out center tags 260;
+    `;
+
+    type Cand = { name: string; lat: number; lon: number; dist: number };
+    const best: Record<NearestAmenity["key"], Cand | null> = {
+      park: null,
+      hospital: null,
+      elementary: null,
+      junior: null,
+      pxmart: null,
+      seven11: null,
+    };
+    const updateBest = (k: NearestAmenity["key"], c: Cand) => {
+      if (!best[k] || c.dist < best[k]!.dist) best[k] = c;
+    };
+
+    // 先用內建雙北急救與區域醫院保底，確保醫院 100% 有真實資料
+    for (const h of TAIPEI_HOSPITALS) {
+      const d = haversineM(lat, lon, h.lat, h.lon);
+      updateBest("hospital", { name: h.name, lat: h.lat, lon: h.lon, dist: d });
+    }
+
+    const json = await fetchOverpassWithFallback(q, 8500);
+    for (const el of json?.elements ?? []) {
+      const tags = el.tags ?? {};
+      const name = (tags.name || tags["name:zh"] || "").trim();
+      const pLat = el.lat ?? el.center?.lat;
+      const pLon = el.lon ?? el.center?.lon;
+      if (!name || !pLat || !pLon) continue;
+      const dist = haversineM(lat, lon, pLat, pLon);
+
+      if (tags.leisure === "park" && !name.includes("停車場")) {
+        updateBest("park", { name, lat: pLat, lon: pLon, dist });
+      }
+      if (tags.amenity === "hospital" && !name.includes("動物") && !name.includes("獸醫")) {
+        updateBest("hospital", { name, lat: pLat, lon: pLon, dist });
+      }
+      if (tags.amenity === "school") {
+        if (/國小|國民小學/.test(name) && !/附幼|幼兒園/.test(name)) {
+          updateBest("elementary", { name, lat: pLat, lon: pLon, dist });
+        } else if (/國中|國民中學|完全中學/.test(name)) {
+          updateBest("junior", { name, lat: pLat, lon: pLon, dist });
+        }
+      }
+      if (/全聯/.test(name)) {
+        updateBest("pxmart", { name, lat: pLat, lon: pLon, dist });
+      }
+      if (
+        tags.shop === "convenience" ||
+        /7-eleven|7-11|統一超商/i.test(name) ||
+        /7-eleven/i.test(tags.brand || "")
+      ) {
+        if (/7-eleven|7-11|統一超商/i.test(name) || /7-eleven/i.test(tags.brand || "")) {
+          const labelName = /7-eleven|7-11/i.test(name) ? name : `7-ELEVEN ${name}`;
+          updateBest("seven11", { name: labelName, lat: pLat, lon: pLon, dist });
+        }
+      }
+    }
+
+    const defs: Array<{ key: NearestAmenity["key"]; label: string; icon: string; color: string }> = [
+      { key: "park", label: "公園", icon: "🌳", color: "#15803d" },
+      { key: "hospital", label: "醫院", icon: "🏥", color: "#dc2626" },
+      { key: "elementary", label: "國小", icon: "🏫", color: "#2563eb" },
+      { key: "junior", label: "國中", icon: "🎓", color: "#4f46e5" },
+      { key: "pxmart", label: "全聯", icon: "🛒", color: "#0284c7" },
+      { key: "seven11", label: "7-11", icon: "🏪", color: "#ea580c" },
+    ];
+
+    const items: NearestAmenity[] = [];
+    for (const d of defs) {
+      const c = best[d.key];
+      if (c) {
+        items.push({
+          key: d.key,
+          label: d.label,
+          icon: d.icon,
+          color: d.color,
+          name: c.name,
+          lat: c.lat,
+          lon: c.lon,
+          distanceM: c.dist,
+          walkMin: walkMinFromDist(c.dist),
+        });
+      }
+    }
+
+    _nearestCache.set(cacheKey, { at: Date.now(), items });
+    return NextResponse.json({ items });
   }
 
   // 2. 周邊生活機能 POI + 鄰棟 3D 建築

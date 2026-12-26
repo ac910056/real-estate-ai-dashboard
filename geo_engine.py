@@ -115,7 +115,8 @@ def _extract_land_candidates(raw_land: str) -> List[Tuple[str, int, int]]:
 
     results: List[Tuple[str, int, int]] = []
     # 常見格式：「吉林段三小段258、259地號」或「斯馨段76-1地號等3筆」
-    m_sec = re.search(r"([^\d、,，;；]+?(?:小段|段))", s)
+    # 必須先吃完整段名與可選小段（避免非貪婪在第一個「段」字就截斷二～九小段）
+    m_sec = re.search(r"([^\d、,，;；]+?段(?:[^\d、,，;；]*?小段)?)", s)
     if not m_sec:
         return []
     sec_name = m_sec.group(1).strip()
@@ -154,12 +155,26 @@ def geocode_land_no_nlsc(district: str, raw_land: str) -> Optional[Dict[str, Any
         sec_code = sects.get(sec_name)
         if not sec_code:
             # 模糊比對（如「江子翠段第三崁小段」vs「江子翠段三崁小段」）
+            # 若包含「小段」，僅允許段名+小段完整語意相等，嚴禁錯配至其他小段
             sec_norm = sec_name.replace("第", "")
             for k, v in sects.items():
                 k_norm = k.replace("第", "")
-                if sec_norm == k_norm or sec_name in k or k in sec_name:
+                if sec_norm == k_norm:
                     sec_code = v
                     break
+            if not sec_code and "小段" not in sec_norm:
+                for k, v in sects.items():
+                    k_norm = k.replace("第", "")
+                    if "小段" not in k_norm and (sec_norm in k_norm or k_norm in sec_norm):
+                        sec_code = v
+                        break
+            if not sec_code and "小段" in sec_norm:
+                # 處理「信華段五小段」vs「信華五小段」等省略「段」字寫法
+                sec_compact = sec_norm.replace("段", "")
+                for k, v in sects.items():
+                    if k.replace("第", "").replace("段", "") == sec_compact:
+                        sec_code = v
+                        break
         if not sec_code:
             continue
         land8 = f"{main_no:04d}{sub_no:04d}"

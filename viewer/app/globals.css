@@ -2156,23 +2156,61 @@ button {
 /* 重劃區區均價浮標 */
 .redev-zone-badge {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 5px;
-  padding: 5px 11px;
-  border-radius: 9px;
-  background: rgba(246, 204, 202, 0.94);
-  border: 1.5px solid #c94a43;
-  color: #1f2937;
-  font-size: 12.5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.95);
+  border: 1.8px solid #2563eb;
+  color: #0f172a;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
-  box-shadow: 0 4px 14px rgba(201, 74, 67, 0.22);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.16);
   white-space: nowrap;
+  backdrop-filter: blur(6px);
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.redev-zone-badge:hover {
+  transform: translateY(-1px) scale(1.03);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.22);
+}
+
+.redev-zone-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.redev-zone-badge b {
+  font-size: 12.5px;
+  font-weight: 900;
+  color: #1e3a5f;
 }
 
 .redev-zone-badge small {
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 10px;
+  font-weight: 700;
+  color: #64748b;
+}
+
+/* 步行導航終點浮標（最近公園 / 醫院 / 國小 / 國中 / 全聯 / 7-11） */
+.walk-target-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #0f172a;
+  color: #ffffff;
+  border: 2px solid #ffffff;
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.34);
 }
 
 /* 左下角紅綠漸層色條圖例（對標參考圖） */
@@ -2325,6 +2363,12 @@ button {
   box-shadow: 0 2px 6px rgba(30, 58, 95, 0.25);
 }
 
+.deal-pills button.active {
+  background: #0f766e;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 118, 110, 0.28);
+}
+
 /* 重劃區一鍵快跳列 */
 .redev-quickbar {
   display: flex;
@@ -2344,6 +2388,9 @@ button {
 }
 
 .redev-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   border: 1px solid #cbd5e1;
   background: #ffffff;
   color: #334155;
@@ -2360,6 +2407,14 @@ button {
   border-color: #1e3a5f;
   color: #1e3a5f;
   background: #eff6ff;
+}
+
+.redev-quick-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
 }
 
 .home-map-fabs button.is-on {
@@ -2452,6 +2507,22 @@ button {
   font-size: 11px;
   color: #64748b;
   font-weight: 600;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.case-zone-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  border: 1px solid currentColor;
+  background: rgba(255, 255, 255, 0.9);
+  line-height: 1.45;
 }
 
 .case-drawer-close {
@@ -2545,6 +2616,12 @@ button {
   background: #fef3c7;
 }
 
+.case-mrt-btn.active {
+  background: #fef3c7;
+  border-color: #d97706;
+  box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.22);
+}
+
 .case-mrt-name {
   flex: 1;
   color: #0f172a;
@@ -2555,6 +2632,110 @@ button {
   font-size: 10.5px;
   color: #b45309;
   font-weight: 800;
+}
+
+/* 周邊六大生活機能步行導航 6 宮格（公園 / 醫院 / 國小 / 國中 / 全聯 / 7-11） */
+.case-amenity-sec {
+  padding: 0 14px 10px;
+}
+
+.case-amenity-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+
+.case-amenity-head span {
+  font-size: 11px;
+  font-weight: 800;
+  color: #334155;
+}
+
+.case-amenity-head small {
+  font-size: 10px;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.case-amenity-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.case-amenity-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.14s ease;
+  min-width: 0;
+}
+
+.case-amenity-btn:hover {
+  background: #eff6ff;
+  border-color: #93c5fd;
+}
+
+.case-amenity-btn.active {
+  background: #ecfeff;
+  border-color: #0284c7;
+  box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.2);
+}
+
+.case-amenity-btn .am-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  line-height: 1.2;
+}
+
+.case-amenity-btn .am-top i {
+  font-style: normal;
+  font-size: 12px;
+}
+
+.case-amenity-btn .am-top b {
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.case-amenity-btn .am-top em {
+  margin-left: auto;
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 800;
+  color: #0369a1;
+  font-variant-numeric: tabular-nums;
+}
+
+.case-amenity-btn .am-name {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #475569;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.case-amenity-loading {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  color: #64748b;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  padding: 8px 10px;
+  text-align: center;
 }
 
 .case-drawer-tabs {
@@ -2606,6 +2787,45 @@ button {
   padding: 6px 10px;
   border-radius: 8px;
   margin-bottom: 8px;
+}
+
+.case-layout-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+  font-size: 10.5px;
+  color: #64748b;
+  font-weight: 700;
+}
+
+.case-layout-pills em {
+  font-style: normal;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+  font-weight: 800;
+}
+
+.case-lvr-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.case-lvr-tags em.tag-pre {
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fed7aa;
+}
+
+.case-lvr-tags em.tag-exist {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
 }
 
 .case-lvr-list {
