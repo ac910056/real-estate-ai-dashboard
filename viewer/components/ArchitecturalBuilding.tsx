@@ -22,6 +22,7 @@ type Props = {
   viewMode: BuildingViewMode;
   wireframe: boolean;
   isNight: boolean;
+  hideLabels?: boolean;
   onSelectUnit: (unit: ProjectUnit) => void;
   onOpenFloor: (building: string, floor: number) => void;
 };
@@ -169,7 +170,7 @@ function PulledOutUnitInterior({
 
       {/* 空間繁體中文標籤 */}
       {rooms.map((r) => (
-        <Html key={r.label} position={r.pos} center distanceFactor={13} zIndexRange={[10, 0]}>
+        <Html key={r.label} position={r.pos} center distanceFactor={13} zIndexRange={[5, 0]}>
           <div className="room-tag">{r.label}</div>
         </Html>
       ))}
@@ -189,6 +190,7 @@ function SingleTower({
   selectedUnit,
   wireframe,
   isNight,
+  hideLabels,
   onSelectUnit,
   onOpenFloor,
 }: {
@@ -202,6 +204,7 @@ function SingleTower({
   selectedUnit: ProjectUnit | null;
   wireframe: boolean;
   isNight: boolean;
+  hideLabels: boolean;
   onSelectUnit: (u: ProjectUnit) => void;
   onOpenFloor: (building: string, floor: number) => void;
 }) {
@@ -265,11 +268,27 @@ function SingleTower({
       </mesh>
 
       {/* 棟別上方浮標 A / B / C */}
-      {viewMode === "tower" || viewMode === "surround" ? (
-        <Html position={[0, totalH + 1.15, 0]} center distanceFactor={28}>
+      {!hideLabels && (viewMode === "tower" || viewMode === "surround") ? (
+        <Html position={[0, totalH + 1.15, 0]} center distanceFactor={28} zIndexRange={[5, 0]}>
           <div className="tower-letter">{building}</div>
         </Html>
       ) : null}
+
+      {/* 立面整棟貫穿直向裝飾柱線（大幅減少 draw calls 提升流暢度） */}
+      {[-1.7, 0, 1.7].map((px) => {
+        const colH = Math.max(0.5, (cutFloor - 1) * FLOOR_H);
+        return (
+          <mesh key={`col-${px}`} position={[px, 1.04 + colH / 2, (TOWER_D + 0.1) / 2]}>
+            <boxGeometry args={[0.18, colH, 0.08]} />
+            <meshStandardMaterial
+              color="#b8b4ac"
+              roughness={0.7}
+              transparent={isOtherDimmed}
+              opacity={isOtherDimmed ? 0.2 : 1}
+            />
+          </mesh>
+        );
+      })}
 
       {/* 住宅標準層逐層建構（帶陽台格柵＋玻璃窗帶＋樓層線） */}
       {visibleFloors.map((floor) => {
@@ -328,19 +347,6 @@ function SingleTower({
               />
             </mesh>
 
-            {/* 立面直向裝飾柱線（前後兩面） */}
-            {[-1.7, 0, 1.7].map((px) => (
-              <mesh key={px} position={[px, 0, (TOWER_D + 0.1) / 2]}>
-                <boxGeometry args={[0.18, FLOOR_H, 0.08]} />
-                <meshStandardMaterial
-                  color={isHighlighted ? "#f59e0b" : "#b8b4ac"}
-                  roughness={0.7}
-                  transparent={isOtherDimmed}
-                  opacity={isOtherDimmed ? 0.2 : 1}
-                />
-              </mesh>
-            ))}
-
             {/* 若此層被「整層打開」，在最上端直接渲染當層 8 戶 3D 剖面平面！ */}
             {isOpenCutTop ? (
               <group position={[0, FLOOR_H * 0.42, 0]}>
@@ -349,9 +355,11 @@ function SingleTower({
                   <boxGeometry args={[1.35, 0.3, 1.2]} />
                   <meshStandardMaterial color="#cbd5e1" roughness={0.65} />
                 </mesh>
-                <Html position={[0, 0.45, 0]} center distanceFactor={14}>
-                  <div className="core-tag">{building}棟 {floor}F 梯廳</div>
-                </Html>
+                {!hideLabels ? (
+                  <Html position={[0, 0.45, 0]} center distanceFactor={14} zIndexRange={[5, 0]}>
+                    <div className="core-tag">{building}棟 {floor}F 梯廳</div>
+                  </Html>
+                ) : null}
 
                 {openFloorUnits.slice(0, 8).map((u, idx) => {
                   const slot = slotPositions[idx % slotPositions.length];
@@ -404,8 +412,8 @@ function SingleTower({
                         <boxGeometry args={[slot[2] * 0.92, 0.03, slot[3] * 0.92]} />
                         <meshStandardMaterial color={statusColor} roughness={0.5} />
                       </mesh>
-                      {viewMode === "floor-open" ? (
-                        <Html position={[0, 0.42, 0]} center distanceFactor={14}>
+                      {!hideLabels && viewMode === "floor-open" ? (
+                        <Html position={[0, 0.42, 0]} center distanceFactor={14} zIndexRange={[5, 0]}>
                           <button
                             type="button"
                             className={`floor-unit-pill ${isSel ? "active" : ""}`}
@@ -458,6 +466,7 @@ export default function ArchitecturalBuilding({
   viewMode,
   wireframe,
   isNight,
+  hideLabels = false,
   onSelectUnit,
   onOpenFloor,
 }: Props) {
@@ -557,6 +566,7 @@ export default function ArchitecturalBuilding({
             selectedUnit={selectedUnit}
             wireframe={wireframe}
             isNight={isNight}
+            hideLabels={hideLabels}
             onSelectUnit={onSelectUnit}
             onOpenFloor={onOpenFloor}
           />

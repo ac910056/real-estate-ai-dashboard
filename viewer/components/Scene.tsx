@@ -22,6 +22,7 @@ type Props = {
   wireframe: boolean;
   sun: SunState;
   rainIntensity: number;
+  hideLabels?: boolean;
   onSelectUnit: (unit: ProjectUnit) => void;
   onSelectByObjectName: (objectName: string) => void;
   onOpenFloor: (building: string, floor: number) => void;
@@ -111,6 +112,7 @@ export default function Scene({
   wireframe,
   sun,
   rainIntensity,
+  hideLabels = false,
   onSelectUnit,
   onSelectByObjectName,
   onOpenFloor,
@@ -126,9 +128,9 @@ export default function Scene({
   return (
     <Canvas
       shadows
-      dpr={[1, 2]}
+      dpr={[1, 1.5]}
       camera={{ position: [0, 10, 30], fov: 36, near: 0.1, far: 400 }}
-      gl={{ antialias: true }}
+      gl={{ antialias: true, powerPreference: "high-performance" }}
       style={{
         background: `linear-gradient(180deg, ${
           rainIntensity > 0 ? "#64748b" : sun.skyTopColor
@@ -146,8 +148,8 @@ export default function Scene({
         intensity={rainIntensity > 0 ? sun.lightIntensity * 0.55 : sun.lightIntensity}
         color={sun.lightColor}
         castShadow
-        shadow-mapSize-width={2048}
-        shadow-mapSize-height={2048}
+        shadow-mapSize-width={1024}
+        shadow-mapSize-height={1024}
         shadow-camera-left={-34}
         shadow-camera-right={34}
         shadow-camera-top={34}
@@ -176,6 +178,7 @@ export default function Scene({
             viewMode={viewMode}
             wireframe={wireframe}
             isNight={sun.isNight}
+            hideLabels={hideLabels}
             onSelectUnit={onSelectUnit}
             onOpenFloor={onOpenFloor}
           />
@@ -195,9 +198,10 @@ export default function Scene({
         position={[0, -0.05, 0]}
         opacity={sun.isNight ? 0.2 : 0.32}
         scale={75}
+        frames={1}
         blur={2.2}
         far={28}
-        resolution={1024}
+        resolution={512}
         color="#334155"
       />
 

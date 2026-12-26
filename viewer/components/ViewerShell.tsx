@@ -347,6 +347,7 @@ export default function ViewerShell({ data }: { data: ViewerData }) {
               wireframe={wireframe}
               sun={sun}
               rainIntensity={effectiveRain}
+              hideLabels={showWelcome}
               onSelectUnit={handleSelectUnit}
               onSelectByObjectName={handleSelectByObjectName}
               onOpenFloor={handleOpenFloor}
