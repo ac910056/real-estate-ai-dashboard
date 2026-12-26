@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { TAIPEI_MRT_STATIONS } from "@/lib/taipei_mrt";
 import type { NeighborBuilding, PoiItem } from "@/lib/types";
 
-// 雙北重點捷運與 24H 急救醫院參考庫（當 Overpass 逾時或無標註時做精準補位）
 const TAIPEI_HOSPITALS: Array<{ name: string; lat: number; lon: number; note: string }> = [
   { name: "亞東紀念醫院", lat: 24.9968, lon: 121.4526, note: "衛福部重度級急救責任醫院，急診 24 小時" },
   { name: "臺大醫院", lat: 25.0408, lon: 121.5191, note: "醫學中心級急救責任醫院，急診 24 小時" },
@@ -12,33 +12,14 @@ const TAIPEI_HOSPITALS: Array<{ name: string; lat: number; lon: number; note: st
   { name: "衛生福利部雙和醫院", lat: 24.9926, lon: 121.494, note: "醫學中心級急救責任醫院，急診 24 小時" },
   { name: "新店慈濟醫院", lat: 24.9854, lon: 121.5363, note: "重度級急救責任醫院，急診 24 小時" },
   { name: "三軍總醫院內湖院區", lat: 25.0725, lon: 121.5928, note: "醫學中心級急救責任醫院，急診 24 小時" },
-  { name: "市立聯合醫院板橋／中興院區", lat: 25.0507, lon: 121.5092, note: "急救責任醫院，急診 24 小時" },
+  { name: "市立聯合醫院中興院區", lat: 25.0507, lon: 121.5092, note: "急救責任醫院，急診 24 小時" },
+  { name: "市立聯合醫院三重院區", lat: 25.0605, lon: 121.4883, note: "急救責任醫院，急診 24 小時" },
+  { name: "衛生福利部臺北醫院", lat: 25.0430, lon: 121.4596, note: "新莊部立醫院，急診 24 小時" },
   { name: "輔仁大學附設醫院", lat: 25.0427, lon: 121.4342, note: "重度級急救責任醫院，急診 24 小時" },
   { name: "林口長庚紀念醫院", lat: 25.0609, lon: 121.3676, note: "醫學中心級急救責任醫院，急診 24 小時" },
-];
-
-const TAIPEI_MRT_HUBS: Array<{ name: string; line: string; lat: number; lon: number }> = [
-  { name: "板南線府中站 1 號出口", line: "板南線", lat: 25.0085, lon: 121.4594 },
-  { name: "板南線板橋站", line: "板南線・環狀線・高鐵", lat: 25.0143, lon: 121.4638 },
-  { name: "板南線亞東醫院站 3 號出口", line: "板南線", lat: 24.998, lon: 121.4525 },
-  { name: "環狀線中原站", line: "環狀線", lat: 25.0083, lon: 121.4841 },
-  { name: "中和新蘆線景安站", line: "中和新蘆線・環狀線", lat: 24.9939, lon: 121.5051 },
-  { name: "環狀線十四張站", line: "環狀線・安坑輕軌", lat: 24.983, lon: 121.5284 },
-  { name: "松山新店線大坪林站", line: "松山新店線・環狀線", lat: 24.9829, lon: 121.5413 },
-  { name: "淡水信義線台北101/世貿站", line: "淡水信義線", lat: 25.033, lon: 121.5637 },
-  { name: "文湖線文德站", line: "文湖線", lat: 25.0785, lon: 121.5847 },
-  { name: "中和新蘆線三重站", line: "中和新蘆線・機捷", lat: 25.0558, lon: 121.4836 },
-  { name: "環狀線幸福站", line: "環狀線", lat: 25.0497, lon: 121.4601 },
-  { name: "中和新蘆線新莊站", line: "中和新蘆線", lat: 25.0361, lon: 121.4525 },
-  { name: "淡水信義線中山站", line: "淡水信義線・松山新店線", lat: 25.0527, lon: 121.5204 },
-  { name: "淡水信義線北投站", line: "淡水信義線", lat: 25.1318, lon: 121.4986 },
-  { name: "淡水信義線圓山站", line: "淡水信義線", lat: 25.0713, lon: 121.5201 },
-  { name: "文湖線大直站", line: "文湖線", lat: 25.0795, lon: 121.5469 },
-  { name: "機場捷運林口站", line: "桃園機場捷運", lat: 25.0658, lon: 121.3616 },
-  { name: "文湖線辛亥站", line: "文湖線", lat: 25.0055, lon: 121.5571 },
-  { name: "松山新店線公館站", line: "松山新店線", lat: 25.0149, lon: 121.5342 },
-  { name: "中和新蘆線頂溪站", line: "中和新蘆線", lat: 25.0138, lon: 121.5155 },
-  { name: "板南線南港展覽館站", line: "板南線・文湖線", lat: 25.0553, lon: 121.6175 },
+  { name: "淡水馬偕紀念醫院", lat: 25.1381, lon: 121.4614, note: "重度級急救責任醫院，急診 24 小時" },
+  { name: "汐止國泰綜合醫院", lat: 25.0684, lon: 121.6633, note: "急救責任醫院，急診 24 小時" },
+  { name: "新北市立土城醫院", lat: 24.9762, lon: 121.4480, note: "長庚經營急救責任醫院，急診 24 小時" },
 ];
 
 function haversineM(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -54,7 +35,17 @@ function haversineM(lat1: number, lon1: number, lat2: number, lon2: number): num
 }
 
 function walkMinFromDist(distM: number): number {
-  return Math.max(1, Math.round((distM * 1.22) / 76));
+  return Math.max(1, Math.round((distM * 1.18) / 78));
+}
+
+function normalizeMrtKey(name: string): string {
+  return name
+    .replace(/^(台北捷運|臺北捷運|新北捷運|桃園捷運|機場捷運|機捷|板南線|淡水信義線|松山新店線|中和新蘆線|文湖線|環狀線|淡海輕軌|安坑輕軌)/, "")
+    .replace(/\s*\d*\s*號出口.*$/, "")
+    .replace(/\(.*?\)|（.*?）/g, "")
+    .replace(/捷運|車站|站/g, "")
+    .replace(/臺/g, "台")
+    .trim();
 }
 
 function classifyOsmTags(tags: Record<string, string>): {
@@ -67,7 +58,7 @@ function classifyOsmTags(tags: Record<string, string>): {
   if (!name) return null;
 
   if (tags.station === "subway" || tags.railway === "station" || tags.railway === "subway_entrance") {
-    return { category: "transport", subType: "捷運站", badge: "捷運・約 2–5 分鐘進站" };
+    return { category: "transport", subType: "捷運站", badge: "捷運出口・近距進站" };
   }
   if (tags.highway === "bus_stop" || tags.public_transport === "platform") {
     return { category: "transport", subType: "公車站", badge: "公車多路線" };
@@ -167,7 +158,7 @@ export async function GET(req: NextRequest) {
         const route = data.routes?.[0];
         if (route && route.geometry?.coordinates?.length >= 2) {
           const distM = Math.round(route.distance);
-          const walkMin = Math.max(1, Math.round(distM / 76));
+          const walkMin = Math.max(1, Math.round(distM / 78));
           return NextResponse.json({
             coordinates: route.geometry.coordinates,
             distanceM: distM,
@@ -179,7 +170,6 @@ export async function GET(req: NextRequest) {
     } catch {
       // fallback below
     }
-    // 街廓折線保底
     const midLon = fromLon + (toLon - fromLon) * 0.55;
     const midLat = fromLat + (toLat - fromLat) * 0.25;
     return NextResponse.json({
@@ -203,13 +193,43 @@ export async function GET(req: NextRequest) {
 
   const pois: PoiItem[] = [];
   const seenNames = new Set<string>();
+  const mrtBestByKey = new Map<string, PoiItem>();
   let neighbors: NeighborBuilding[] = [];
+
+  // 先從完整 145+ 站雙北捷運／機捷／輕軌資料庫選出真正最近的 4 座站點（100% 精準，不再導去遠站）
+  const nearestMrtList = TAIPEI_MRT_STATIONS.map((m) => ({
+    ...m,
+    dist: haversineM(lat, lon, m.lat, m.lon),
+  }))
+    .sort((a, b) => a.dist - b.dist)
+    .slice(0, 4);
+
+  for (const m of nearestMrtList) {
+    if (m.dist <= 6000) {
+      const key = normalizeMrtKey(m.name);
+      const item: PoiItem = {
+        id: `mrt-${m.code}`,
+        name: `${m.line.split("・")[0]} ${m.name}`,
+        category: "transport",
+        subType: "捷運站",
+        lat: m.lat,
+        lon: m.lon,
+        distanceM: m.dist,
+        walkMin: walkMinFromDist(m.dist),
+        badge: `${m.code} ${m.line}`,
+      };
+      const prev = mrtBestByKey.get(key);
+      if (!prev || item.distanceM < prev.distanceM) {
+        mrtBestByKey.set(key, item);
+      }
+    }
+  }
 
   const overpassQuery = `
     [out:json][timeout:8];
     (
       node(around:1200,${lat},${lon})["railway"~"station|subway_entrance"];
-      node(around:650,${lat},${lon})["highway"="bus_stop"];
+      node(around:600,${lat},${lon})["highway"="bus_stop"];
       node(around:900,${lat},${lon})["shop"~"supermarket|convenience|mall|department_store"];
       node(around:1000,${lat},${lon})["amenity"~"hospital|clinic|pharmacy|marketplace|school|park|post_office|bank|parking|library"];
       way(around:950,${lat},${lon})["leisure"~"park|stadium|sports_centre"];
@@ -224,7 +244,7 @@ export async function GET(req: NextRequest) {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: `data=${encodeURIComponent(overpassQuery)}`,
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(6500),
     });
     if (res.ok) {
       const json = (await res.json()) as {
@@ -241,7 +261,6 @@ export async function GET(req: NextRequest) {
 
       for (const el of json.elements ?? []) {
         const tags = el.tags ?? {};
-        // 鄰棟 3D 建築
         if (el.type === "way" && tags.building && el.geometry && el.geometry.length >= 4) {
           const cLat = el.center?.lat ?? el.geometry[0].lat;
           const cLon = el.center?.lon ?? el.geometry[0].lon;
@@ -249,32 +268,50 @@ export async function GET(req: NextRequest) {
           if (d >= 26 && d <= 280 && neighbors.length < 75) {
             const levels = Number(tags["building:levels"] || 0);
             const hRaw = Number(String(tags.height || "").replace(/[^\d.]/g, ""));
-            const floors = levels > 0 ? Math.min(levels, 45) : hRaw > 0 ? Math.round(hRaw / 3.2) : 6 + (el.id % 10);
+            const floors =
+              levels > 0 ? Math.min(levels, 45) : hRaw > 0 ? Math.round(hRaw / 3.2) : 6 + (el.id % 10);
             const heightM = hRaw > 3 ? Math.min(hRaw, 150) : Math.round(floors * 3.2);
             const poly: Array<[number, number]> = el.geometry.map((g) => [g.lon, g.lat]);
             if (poly[0][0] !== poly[poly.length - 1][0] || poly[0][1] !== poly[poly.length - 1][1]) {
               poly.push(poly[0]);
             }
-            neighbors.push({
-              id: `osm-b-${el.id}`,
-              heightM,
-              floors,
-              distanceM: d,
-              polygon: poly,
-            });
+            neighbors.push({ id: `osm-b-${el.id}`, heightM, floors, distanceM: d, polygon: poly });
           }
         }
 
-        // POI 分類
         const cls = classifyOsmTags(tags);
         if (!cls) continue;
         const pLat = el.lat ?? el.center?.lat;
         const pLon = el.lon ?? el.center?.lon;
         if (!pLat || !pLon) continue;
         const name = (tags.name || tags["name:zh"] || "").trim();
-        if (!name || seenNames.has(name)) continue;
-        seenNames.add(name);
+        if (!name) continue;
         const distM = haversineM(lat, lon, pLat, pLon);
+
+        // 若是捷運站或捷運出口：與標準站點表合併，保留距離更近的實際出口座標！
+        if (cls.subType === "捷運站") {
+          const mk = normalizeMrtKey(name);
+          if (mk) {
+            const existing = mrtBestByKey.get(mk);
+            if (!existing || distM < existing.distanceM) {
+              mrtBestByKey.set(mk, {
+                id: `osm-mrt-${el.id}`,
+                name: existing && !name.includes("出口") ? existing.name : name,
+                category: "transport",
+                subType: "捷運站",
+                lat: pLat,
+                lon: pLon,
+                distanceM: distM,
+                walkMin: walkMinFromDist(distM),
+                badge: existing?.badge || cls.badge,
+              });
+            }
+          }
+          continue;
+        }
+
+        if (seenNames.has(name)) continue;
+        seenNames.add(name);
         pois.push({
           id: `osm-${el.id}`,
           name,
@@ -293,29 +330,15 @@ export async function GET(req: NextRequest) {
     // fallback seamlessly below
   }
 
-  // 補齊最近 2 座雙北捷運站與最近 2 座 24H 急救醫院（確保交通與急診提問永遠精準）
-  const nearestMrt = [...TAIPEI_MRT_HUBS]
-    .map((m) => ({ ...m, dist: haversineM(lat, lon, m.lat, m.lon) }))
-    .sort((a, b) => a.dist - b.dist)
-    .slice(0, 2);
-
-  for (const m of nearestMrt) {
-    if (m.dist <= 4500 && !seenNames.has(m.name)) {
-      seenNames.add(m.name);
-      pois.push({
-        id: `hub-mrt-${m.name}`,
-        name: m.name,
-        category: "transport",
-        subType: "捷運站",
-        lat: m.lat,
-        lon: m.lon,
-        distanceM: m.dist,
-        walkMin: walkMinFromDist(m.dist),
-        badge: `${m.line}・約 2 分鐘進站`,
-      });
-    }
+  // 把精準排序後的最近捷運站加入（真正最近的站一定排第一）
+  const sortedMrts = Array.from(mrtBestByKey.values())
+    .sort((a, b) => a.distanceM - b.distanceM)
+    .slice(0, 4);
+  for (const m of sortedMrts) {
+    pois.push(m);
   }
 
+  // 補齊最近 2 座 24H 急救醫院
   const nearestHosp = [...TAIPEI_HOSPITALS]
     .map((h) => ({ ...h, dist: haversineM(lat, lon, h.lat, h.lon) }))
     .sort((a, b) => a.dist - b.dist)
@@ -340,7 +363,6 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  // 若 Overpass 暫時沒回超商／市場／公園／學校，做輕量近場補位
   const hasCat = (cat: PoiItem["category"]) => pois.some((p) => p.category === cat);
   if (!hasCat("market")) {
     pois.push(

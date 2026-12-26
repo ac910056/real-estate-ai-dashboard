@@ -15,6 +15,31 @@ export type ProjectModel = {
   doorplate?: string | null;
   builder?: string | null;
   total_units?: number | null;
+  license_no?: string | null;
+  site_area_ping?: string | null;
+  architect?: string | null;
+  contractor?: string | null;
+  structure?: string | null;
+  zoning?: string | null;
+  public_ratio?: string | null;
+  completion_date?: string | null;
+};
+
+/** 雙北 3D 實登行情立體地圖用的建案物件（高於區均價=紅 / 低於區均價=綠 / 無近期成交=灰） */
+export type MarketCase3D = {
+  case_key: string;
+  district: string;
+  lat: number;
+  lon: number;
+  bbox: number[] | null;
+  floors: number;
+  avg_unit_price: number | null;
+  district_avg_price: number | null;
+  tx_count: number;
+  price_tier: "high" | "low" | "none";
+  source: string;
+  builder?: string | null;
+  total_units?: number | null;
 };
 
 /** 對應 Supabase public.project_units_3d */
@@ -38,7 +63,7 @@ export type ProjectUnit = {
 /** 對應 Supabase public.sales_boards（銷售電子表板） */
 export type SalesBoardSlide = {
   id: string;
-  category: string; // 地段環境 | 卡司團隊 | 平面圖 | 建材配備 | 樣品屋 | 公設 | 室外
+  category: string;
   title: string;
   image_url: string;
   caption?: string;
@@ -59,6 +84,7 @@ export type ViewerData = {
   units: ProjectUnit[];
   salesBoards: SalesBoardSlide[];
   lvrSummary: LvrSummary;
+  nearbyCases?: MarketCase3D[];
   /** true 表示資料來自內建示範資料，而非 Supabase */
   isDemo: boolean;
 };
@@ -94,7 +120,7 @@ export type NeighborBuilding = {
   heightM: number;
   floors: number;
   distanceM: number;
-  polygon: Array<[number, number]>; // [lon, lat]
+  polygon: Array<[number, number]>;
 };
 
 export type WeatherCondition = "clear" | "cloudy" | "rain" | "storm";
@@ -103,7 +129,7 @@ export type WeatherInfo = {
   temperatureC: number;
   condition: WeatherCondition;
   label: string;
-  rainIntensity: number; // 0 ~ 1
+  rainIntensity: number;
   localTimeText: string;
   isLive: boolean;
 };

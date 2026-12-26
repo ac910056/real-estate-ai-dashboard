@@ -74,6 +74,7 @@ from geo_engine import (
     in_taipei_bounds as _geo_in_taipei_bounds,
     resolve_case_location,
 )
+from case_enricher import enrich_case_basic_info, persist_enriched_spec_to_supabase
 from map3d_component import build_maplibre_3d_html
 from sales_board import render_sales_board_tab
 from openpyxl.formatting.rule import DataBarRule
@@ -428,8 +429,10 @@ def sb_insert_row(table: str, row: dict) -> bool:
 
 
 # --- 3D 自主賞屋前台（viewer）設定 ---
+DEFAULT_VIEWER_URL = "https://real-estate-ai-dashboard-theta.vercel.app"
 VIEWER_BASE_URL = str(
-    st.secrets.get("VIEWER_BASE_URL", os.environ.get("VIEWER_BASE_URL", ""))
+    st.secrets.get("VIEWER_BASE_URL", os.environ.get("VIEWER_BASE_URL", DEFAULT_VIEWER_URL))
+    or DEFAULT_VIEWER_URL
 ).rstrip("/")
 
 
@@ -2806,53 +2809,46 @@ def save_and_diff_snapshot(combined_df):
 
 
 def auto_fill_spec_with_search(case_name, dist, lic_no="", builder="", base_loc=""):
-    if not client:
-        return None, "請先在 Streamlit Secrets 設定 GEMINI_API_KEY。"
-    extra_hints = []
-    if lic_no and "未綁定" not in lic_no:
-        extra_hints.append(f"建照/使照號碼：{lic_no}")
-    if builder and builder != "待補齊":
-        extra_hints.append(f"投資興建/起造人：{builder}")
-    if base_loc and base_loc != "待補齊":
-        extra_hints.append(f"基地位置：{base_loc}")
-    hint_str = "、".join(extra_hints) if extra_hints else "無額外線索"
-
-    prompt = f"""
-    請透過 Google 搜尋查詢台灣建案「{case_name}」（位於 {dist}，已知線索：{hint_str}）的建照資料與公開規格。
-    請嚴格依以下來源查詢並只回傳合法 JSON 物件（不要有 ```json 標記或多餘文字），查不到的欄位請填空字串 ""：
-- 基地面積：搜尋建照上的基地面積，並換算成「坪」（例如 1,234.5坪）；也可參考 591 新建案
-- 建築設計：搜尋建照上的「設計人」（也可參考 591）
-- 營造公司：搜尋建照上的「承造人」（也可參考 591）
-- 樓層規劃：搜尋建照「層棟戶數」裡的地上幾層、地下幾層（格式如 18F / B4；也可參考 591）
-- 公設比：搜尋 591 新建案的公設比
-- 完工日期：搜尋 591 新建案的預期完工日期
-- 個案特色：搜尋 591、樂居網、新聞或其他地產網站，列出本案 2 個核心賣點（如近捷運站、建材配備、保固、地段環境等），必須是 2 點、各一行字、簡短精煉，中間用換行符號 \\n 分隔
-
-    JSON 格式：
-    {{
-        "建照/使照號碼": "", "投資興建": "", "基地位置": "", "使用分區": "", "基地面積": "",
-        "建築設計": "", "營造公司": "", "房屋結構": "", "樓層規劃": "",
-        "棟戶規劃": "", "坪數規劃": "", "公設比": "", "完工日期": "",
-        "推案時間": "", "個案特色": ""
-    }}
-    """
+    """三層自動補齊：新北市/北市建照直查 -> 聯網搜尋公開規格 -> Gemini/OpenAI/零Key正則結構化萃取。"""
     try:
-        res = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-            config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())]),
-        )
-        raw = re.sub(r"^```json\s*|\s*```$", "", res.text.strip(), flags=re.MULTILINE).strip()
-        return json.loads(raw), None
-    except Exception as e:
-        return None, str(e)
+        _gk = st.secrets.get("GEMINI_API_KEY", "")
+        if _gk and not os.environ.get("GEMINI_API_KEY"):
+            os.environ["GEMINI_API_KEY"] = str(_gk)
+    except Exception:
+        pass
+    spec_found, src_note = enrich_case_basic_info(
+        case_name=case_name,
+        district=dist,
+        license_no=lic_no,
+        builder=builder,
+        land_no=base_loc,
+    )
+    if spec_found:
+        return spec_found, None
+    if client:
+        try:
+            prompt = (
+                f"請查詢台灣建案「{case_name}」（位於 {dist}，建照線索：{lic_no}，建商：{builder}）的公開規格，"
+                "只回傳合法 JSON 物件（查不到填空字串）："
+                '{"建照/使照號碼":"","投資興建":"","基地位置":"","使用分區":"","基地面積":"","建築設計":"","營造公司":"","房屋結構":"","樓層規劃":"","棟戶規劃":"","坪數規劃":"","公設比":"","完工日期":"","個案特色":""}'
+            )
+            res = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=prompt,
+                config=types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())]),
+            )
+            raw = re.sub(r"^```json\s*|\s*```$", "", res.text.strip(), flags=re.MULTILINE).strip()
+            return json.loads(raw), None
+        except Exception as e:
+            return None, str(e)
+    return None, f"聯網查詢未找到新增公開資料（{src_note}）。"
 
 
 def ensure_case_enriched_for_export(
     norm_case_key, clean_case_query, district, spec_overrides, force=False,
     lic_no="", builder="", base_loc="",
 ):
-    if not client or not norm_case_key:
+    if not norm_case_key:
         return spec_overrides, []
 
     session_seen = st.session_state.setdefault("auto_enriched_cases", set())
@@ -2884,7 +2880,8 @@ def ensure_case_enriched_for_export(
                 cur_ov[k] = str(v).strip()
         spec_overrides[norm_case_key] = cur_ov
         save_json_with_supabase(SPEC_OVERRIDE_FILE, spec_overrides, "case_spec_overrides", "case_key", "payload")
-        messages.append("已自動補齊建案規格與特色。")
+        persist_enriched_spec_to_supabase(SUPABASE_PROJECT_URL, SUPABASE_SERVICE_KEY or SUPABASE_ANON_KEY, norm_case_key, cur_ov)
+        messages.append("已透過建照直查＋聯網 AI 補齊建案基本資料並永久同步至 Supabase！")
     return spec_overrides, messages
 
 
@@ -4734,7 +4731,7 @@ sb_builder = strip_owner_name(str(sb_proj.get("builder") or sb_proj.get("投資�
 sb_land_no = str(sb_proj.get("land_no") or sb_proj.get("address") or "").strip()
 sb_floors = str(sb_proj.get("floors") or sb_proj.get("樓層規劃") or "").strip()
 sb_units = str(sb_proj.get("total_units") or sb_proj.get("棟戶規劃") or "").strip()
-sb_area = format_site_area_ping(sb_proj.get("site_area") or sb_proj.get("基地面積") or "")
+sb_area = format_site_area_ping(sb_proj.get("site_area_ping") or sb_proj.get("site_area") or sb_proj.get("基地面積") or "")
 sb_arch = str(sb_proj.get("architect") or sb_proj.get("建築設計") or "").strip()
 sb_build = str(sb_proj.get("contractor") or sb_proj.get("營造公司") or "").strip()
 sb_zone = str(sb_proj.get("zoning") or sb_proj.get("使用分區") or "").strip()
@@ -4903,10 +4900,12 @@ if not is_area_view and n_filtered > 0:
         grid[u] = col_vals
     matrix_export_df = pd.DataFrame(grid, index=[f"{f}F" for f in range(max_f_val, 0, -1)])
 
-tab1, tab_board, tab_matrix, tab2, tab3, tab_macro = st.tabs([
+tab1, tab_3d, tab_board, tab_matrix, tab_appt, tab2, tab3, tab_macro = st.tabs([
     "戰情總覽",
+    "🏠 3D 自主賞屋",
     "🖼️ 銷售電子表板",
     "銷控表與銷售分析",
+    "📅 VIP 預約名單",
     "交易明細",
     "新聞動態",
     "總體與房市指標",
@@ -5035,7 +5034,7 @@ with tab1:
             with map_hdr_m:
                 map_limit = st.selectbox(
                     "地圖顯示案數",
-                    [30, 60, 100, 200],
+                    [60, 150, 300, 600, 1500],
                     index=1,
                     label_visibility="collapsed",
                     key=f"map3d_limit_{deal_mode}",
@@ -5605,15 +5604,12 @@ with tab1:
                     st.caption("尚未填寫個案特色，可於下方編輯或點擊一鍵補上基本資料。")
 
                 if st.button("一鍵補上基本資料", key=f"autofill_{norm_selected_case}", use_container_width=True):
-                    if not client:
-                        st.session_state["last_autofill_msgs"] = ["⚠️ 沒有讀到 GEMINI_API_KEY，請檢查 Streamlit Secrets。"]
-                    else:
-                        with st.spinner("透過 Gemini 查詢建照與 591 補齊基本資料中..."):
-                            spec_overrides, msgs = ensure_case_enriched_for_export(
-                                norm_selected_case, clean_case_query, district, spec_overrides, force=True,
-                                lic_no=lic_no, builder=lic_prop, base_loc=base_loc_val,
-                            )
-                            st.session_state["last_autofill_msgs"] = msgs or ["⚠️ 查無可回填的公開欄位。"]
+                    with st.spinner("正在查詢官方建照＋聯網 AI 補齊基地面積／建築設計／營造／公設比／完工日期..."):
+                        spec_overrides, msgs = ensure_case_enriched_for_export(
+                            norm_selected_case, clean_case_query, district, spec_overrides, force=True,
+                            lic_no=lic_no, builder=lic_prop, base_loc=base_loc_val,
+                        )
+                        st.session_state["last_autofill_msgs"] = msgs or ["⚠️ 查無可回填的公開欄位。"]
                     st.rerun()
 
                 for m_txt in st.session_state.get("last_autofill_msgs", []):
@@ -5893,6 +5889,40 @@ with tab1:
                     o_cols[idx % 2].link_button(label, url, use_container_width=True)
 
 # === TAB 1.5：銷售用「電子表板」（地段環境／卡司團隊／平面圖／建材配備） ===
+# === TAB 1.2：無縫內嵌「🏠 3D 自主賞屋」互動舞台（免跳轉兩個網站！） ===
+with tab_3d:
+    _embed_case_url = (
+        f"{viewer_url_for_case(norm_selected_case)}?embed=1"
+        if (not is_area_view and norm_selected_case)
+        else VIEWER_BASE_URL
+    )
+    _full_case_url = (
+        viewer_url_for_case(norm_selected_case)
+        if (not is_area_view and norm_selected_case)
+        else VIEWER_BASE_URL
+    )
+    _v_h1, _v_h2 = st.columns([3.0, 1.2])
+    with _v_h1:
+        if is_area_view:
+            st.markdown(
+                f"<div style='font-size:1.08rem;font-weight:800;color:{T['spec_title']};'>"
+                f"🏠 雙北 3D 實登行情地圖 × 自主賞屋前台（站內即時整合）</div>"
+                f"<div style='font-size:0.80rem;color:{T['muted']};'>"
+                f"點擊下方任一棟紅／綠 3D 實登大樓即可直接賞屋；於左側選擇單一建案會直接載入該案 3D 建築舞台。</div>",
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                f"<div style='font-size:1.08rem;font-weight:800;color:{T['spec_title']};'>"
+                f"🏠 {selected_case}｜3D 自主賞屋互動舞台（同步真實實登與樓高）</div>"
+                f"<div style='font-size:0.80rem;color:{T['muted']};'>"
+                f"支援樓層滑尺、整層剖面打開、單戶 3D 抽出、日照下雨模擬、周邊紅綠實登 3D 地圖與 24H AI 顧問。</div>",
+                unsafe_allow_html=True,
+            )
+    with _v_h2:
+        st.link_button("↗ 全螢幕開啟 / 複製給客戶", _full_case_url, use_container_width=True)
+    st_components.iframe(_embed_case_url, height=780, scrolling=True)
+
 with tab_board:
     render_sales_board_tab(
         is_area_view=is_area_view,
@@ -5911,6 +5941,49 @@ with tab_board:
     )
 
 # === TAB 2：獨立「銷控表與銷售分析」分頁 ===
+# === TAB 2.5：3D 自主賞屋 VIP 預約名單（即時讀取 Supabase viewer_appointments） ===
+with tab_appt:
+    _ap_l, _ap_r = st.columns([3.2, 1.0])
+    with _ap_l:
+        st.markdown(
+            f"<div style='font-size:1.10rem;font-weight:800;color:{T['spec_title']};'>"
+            f"📅 3D 自主賞屋 VIP 預約名單（雲端即時同步）</div>"
+            f"<div style='font-size:0.80rem;color:{T['muted']};'>"
+            f"凡貴賓於 3D 賞屋前台透過 24H AI 顧問提交預約，系統立即寫入 Supabase 並同步顯示於此。</div>",
+            unsafe_allow_html=True,
+        )
+    with _ap_r:
+        if st.button("🔄 重新整理預約名單", key="btn_refresh_appts", use_container_width=True):
+            st.rerun()
+    try:
+        _ap_resp = requests.get(
+            f"{SUPABASE_REST_URL}/viewer_appointments?select=id,case_key,case_name,visitor_name,phone,visit_type,preferred_time,preferred_unit,notes,created_at&order=created_at.desc&limit=100",
+            headers=_sb_headers(),
+            timeout=12,
+        )
+        _ap_rows = _ap_resp.json() if _ap_resp.status_code == 200 else []
+    except Exception:
+        _ap_rows = []
+    if _ap_rows:
+        _ap_df = pd.DataFrame(_ap_rows)
+        _rename_map = {
+            "created_at": "預約時間",
+            "case_name": "建案名稱",
+            "visitor_name": "貴賓姓名",
+            "phone": "聯絡電話",
+            "visit_type": "看屋方式",
+            "preferred_time": "希望時段",
+            "preferred_unit": "偏好戶別",
+            "notes": "備註",
+        }
+        _show_cols = [c for c in _rename_map.keys() if c in _ap_df.columns]
+        _ap_show = _ap_df[_show_cols].rename(columns=_rename_map)
+        if "預約時間" in _ap_show.columns:
+            _ap_show["預約時間"] = _ap_show["預約時間"].astype(str).str.slice(0, 16).str.replace("T", " ")
+        st.dataframe(_ap_show, use_container_width=True, hide_index=True)
+    else:
+        st.info("目前尚無預約紀錄；當客戶在「🏠 3D 自主賞屋」的 AI 顧問點選預約看屋並送出後，名單會即時出現在這裡。")
+
 with tab_matrix:
     if is_area_view:
         st.info("目前為「全區總覽」模式，下方顯示全區戶型成交結構與開案節奏；若要檢視單一建案分棟銷控矩陣，請於上方選擇個別建案。")

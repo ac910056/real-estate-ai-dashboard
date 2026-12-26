@@ -1,60 +1,84 @@
 import Link from "next/link";
-import { listProjects } from "@/lib/queries";
+import HomeMarketMap3D from "@/components/HomeMarketMap3D";
+import { listMarketCases } from "@/lib/queries";
 import { isSupabaseConfigured, supabaseUrl } from "@/lib/supabase";
 
 export const dynamic = "force-dynamic";
 
+const STREAMLIT_URL = "https://real-estate-ai-dashboard-6w3ytet9zvpwv6lmssqrqv.streamlit.app/";
+
 export default async function HomePage() {
-  const projects = await listProjects();
+  const { cases, districtAvg } = await listMarketCases();
+  const topList = cases.slice(0, 48);
 
   return (
     <main className="landing">
       <section className="landing-hero">
-        <p className="landing-eyebrow">FUTURE HOME · AI AGENT</p>
-        <h1>自主賞屋 3D 旗艦前台</h1>
-        <p className="landing-lead">
-          完整整合雙北實價登錄、176351 地號精準座標與銷售電子表板。貴賓可自行滑動樓層尺、整層打開剖面、
-          3D 抽出單戶格局、模擬日出到日落真實日照、同步現場即時天氣下雨、瀏覽 3D 周邊生活圈與步行路線，
-          並與 24 小時 AI 專屬顧問語音問答及預約賞屋。
-        </p>
-        <div className="landing-features">
-          <span>首參／回訪迎賓</span>
-          <span>樓層滑尺・整層打開・單戶 3D 抽出</span>
-          <span>日出至日落日照模擬</span>
-          <span>即時天氣同步下雨</span>
-          <span>3D 鄰棟與步行導航</span>
-          <span>捷運公車動態・模擬一天</span>
-          <span>24H AI 顧問・即時預約</span>
+        <div className="landing-hero-top">
+          <p className="landing-eyebrow">FUTURE HOME · AI REAL ESTATE 3D</p>
+          <a href={STREAMLIT_URL} target="_blank" rel="noreferrer" className="streamlit-link-pill">
+            📊 切換至 Streamlit 戰情儀表板 ↗
+          </a>
         </div>
+        <h1>雙北實登 3D 行情地圖 × 自主賞屋前台</h1>
+        <p className="landing-lead">
+          直接串接 Supabase 雙北實價登錄（99,000+ 筆）與 176351 精準地號座標。
+          地圖以行政區均價自動區分 <b>珊瑚紅（高於區均價）</b> 與 <b>翡翠綠（低於區均價）</b> 3D 玻璃立體大樓，
+          依各案真實樓高建模；點選任何一棟大樓即可進入 3D 自主賞屋、逐層打開剖面、日照下雨模擬、周邊步行路線與 24H AI 顧問。
+        </p>
       </section>
 
-      <h2 className="landing-sec-title">選擇建案進入 3D 自主賞屋（共 {projects.length} 案）</h2>
+      <HomeMarketMap3D cases={cases} districtAvg={districtAvg} />
+
+      <div className="landing-sec-head">
+        <h2 className="landing-sec-title">熱門實登建案快選（已精準建置 {cases.length} 棟 3D 大樓）</h2>
+        <Link href="/view/義泰信" className="quick-demo-link">
+          ✨ 搶先體驗：義泰信（18F 實登整合）→
+        </Link>
+      </div>
+
       <div className="project-grid">
-        {projects.map((project) => (
-          <Link
-            key={project.case_key}
-            href={`/view/${encodeURIComponent(project.case_key)}`}
-            className="project-card"
-          >
-            <h2>{project.display_name || project.case_key}</h2>
-            <p>
-              {project.district ? `${project.district} · ` : ""}
-              {project.max_floor ? `最高 ${project.max_floor}F · ` : ""}
-              {project.building_model_url ? "專屬 GLB 模型" : "參數化 3D 大樓＋實登整合"}
-            </p>
-            <span className="enter">進入 3D 自主賞屋 →</span>
-          </Link>
-        ))}
+        {topList.map((c) => {
+          const badgeClass =
+            c.price_tier === "high"
+              ? "tier-pill high"
+              : c.price_tier === "low"
+              ? "tier-pill low"
+              : "tier-pill none";
+          const badgeText =
+            c.avg_unit_price !== null
+              ? `${c.avg_unit_price.toFixed(1)} 萬/坪`
+              : "新預售案";
+          return (
+            <Link
+              key={c.case_key}
+              href={`/view/${encodeURIComponent(c.case_key)}`}
+              className="project-card"
+            >
+              <div className="project-card-top">
+                <h2>{c.case_key}</h2>
+                <span className={badgeClass}>{badgeText}</span>
+              </div>
+              <p>
+                {c.district} · 真實 {c.floors}F
+                {c.tx_count > 0 ? ` · 實登 ${c.tx_count} 筆` : ""}
+              </p>
+              <span className="enter">進入 3D 自主賞屋 →</span>
+            </Link>
+          );
+        })}
       </div>
 
       <section className="setup-note">
-        <strong>雲端連線狀態：</strong>
+        <strong>雲端同步狀態：</strong>
         {isSupabaseConfigured ? (
           <>
-            已連線 Supabase（<code>{supabaseUrl}</code>），即時讀取雙北建案定位、實價登錄、電子表板與預約紀錄。
+            已即時連線 Supabase（<code>{supabaseUrl}</code>），與 Streamlit 戰情儀表板共享 <code>projects</code>、
+            <code>lvr_transactions</code>、<code>case_geo_cache</code>、<code>sales_boards</code> 與{" "}
+            <code>viewer_appointments</code>。
           </>
         ) : (
-          <>目前為本機示範模式，於部署環境設定 Supabase 金鑰後將自動同步所有雙北真實建案。</>
+          <>本機示範模式</>
         )}
       </section>
     </main>

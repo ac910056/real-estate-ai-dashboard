@@ -59,7 +59,7 @@ const TOUR_STEPS = [
 ];
 
 export default function ViewerShell({ data }: { data: ViewerData }) {
-  const { project, units, salesBoards, lvrSummary, isDemo } = data;
+  const { project, units, salesBoards, lvrSummary, nearbyCases = [], isDemo } = data;
   const lat = project.latitude ?? 25.0085;
   const lon = project.longitude ?? 121.4593;
 
@@ -76,6 +76,7 @@ export default function ViewerShell({ data }: { data: ViewerData }) {
   }, [project.max_floor, units]);
 
   // 1. 首參／回訪迎賓狀態
+  const [isEmbed, setIsEmbed] = useState(false);
   const [showWelcome, setShowWelcome] = useState(true);
   const [visitCount, setVisitCount] = useState(0);
   const [tourStep, setTourStep] = useState<number | null>(null);
@@ -119,6 +120,18 @@ export default function ViewerShell({ data }: { data: ViewerData }) {
 
   // 讀取回訪次數 + 拉取即時氣象 + 拉取周邊真實 POI 與 3D 鄰棟
   useEffect(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get("embed") === "1") {
+        setIsEmbed(true);
+        setShowWelcome(false);
+      }
+      if (sp.get("tab") === "map") {
+        setMainStage("map");
+      }
+    } catch {
+      // ignore
+    }
     try {
       const storageKey = `fh_visits_${project.case_key}`;
       const prev = Number(window.localStorage.getItem(storageKey) || "0");
@@ -254,13 +267,25 @@ export default function ViewerShell({ data }: { data: ViewerData }) {
       <header className="fh-topbar">
         <div className="fh-topbar-left">
           <Link href="/" className="fh-back-pill">
-            ← 建案
+            ← 雙北行情地圖
           </Link>
+          {!isEmbed ? (
+            <a
+              href="https://real-estate-ai-dashboard-6w3ytet9zvpwv6lmssqrqv.streamlit.app/"
+              target="_blank"
+              rel="noreferrer"
+              className="fh-back-pill"
+              title="返回 Streamlit 戰情儀表板"
+            >
+              📊 戰情室
+            </a>
+          ) : null}
           <div className="fh-case-meta">
             <h1>{project.display_name || project.case_key}</h1>
             <span>
               {project.district || "雙北核心"} · 最高 {maxFloor}F
               {lvrSummary.avg_unit_price ? ` · 實登均價 ${lvrSummary.avg_unit_price} 萬/坪` : ""}
+              {lvrSummary.tx_count > 0 ? `（${lvrSummary.tx_count}筆）` : ""}
               {isDemo ? " · 示範模式" : ""}
             </span>
           </div>
@@ -570,6 +595,7 @@ export default function ViewerShell({ data }: { data: ViewerData }) {
             project={project}
             pois={pois}
             neighbors={neighbors}
+            nearbyCases={nearbyCases}
             activeRoutePoiId={activeRoutePoiId}
             rainIntensity={effectiveRain}
             simulateTrigger={simulateTrigger}
