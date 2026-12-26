@@ -564,24 +564,28 @@ def _macro_extract_value(page_name: str, headlines: list):
 def _macro_refresh_all(cache: dict) -> dict:
     series_map = cache.get("series") or {k: list(v) for k, v in MACRO_DEFAULT_SERIES.items()}
     news_map = cache.get("news") or {}
+    status_map = {}
     stamp = now_tw().strftime("%Y-%m-%d %H:%M")
 
     for page in MACRO_PAGES:
         items = _macro_fetch_rss(MACRO_QUERIES[page], limit=8)
         if items:
             news_map[page] = items
-        val = _macro_extract_value(page, items)
-        if val is not None:
-            ym = now_tw().strftime("%Y-%m")
-            cur = list(series_map.get(page) or MACRO_DEFAULT_SERIES[page])
-            unit = MACRO_DEFAULT_SERIES[page][-1]["單位"]
-            if cur and cur[-1]["期間"] == ym:
-                cur[-1]["數值"] = val
-            else:
-                cur.append({"期間": ym, "數值": val, "單位": unit})
-            series_map[page] = cur[-12:]
+            status_map[page] = True
+            val = _macro_extract_value(page, items)
+            if val is not None:
+                ym = now_tw().strftime("%Y-%m")
+                cur = list(series_map.get(page) or MACRO_DEFAULT_SERIES[page])
+                unit = MACRO_DEFAULT_SERIES[page][-1]["單位"]
+                if cur and cur[-1]["期間"] == ym:
+                    cur[-1]["數值"] = val
+                else:
+                    cur.append({"期間": ym, "數值": val, "單位": unit})
+                series_map[page] = cur[-12:]
+        else:
+            status_map[page] = False
 
-    updated = {"updated_at": stamp, "series": series_map, "news": news_map}
+    updated = {"updated_at": stamp, "series": series_map, "news": news_map, "status": status_map}
     _macro_save_cache(updated)
     return updated
 
@@ -594,42 +598,47 @@ def render_macro_tab():
     top_l, top_r = st.columns([3.2, 1.0])
     with top_l:
         st.markdown("#### 📊 總體與房市指標（每項獨立一頁）")
-        st.caption(f"最近自動更新：{cache.get('updated_at', '尚未更新')}（台灣時間）｜快取檔：{MACRO_CACHE_FILE}")
+        st.caption(f"最近自動更新：{cache.get('updated_at', '尚未更新')}（台灣時間）｜來源：Google 新聞 RSS ＋ 快取／手動補登")
     with top_r:
         if st.button("🔄 立即自動抓最新資料", key="macro_btn_refresh_all", use_container_width=True):
             _macro_fetch_rss.clear()
             cache = _macro_refresh_all(cache)
+            st.session_state["last_macro_status"] = cache.get("status", {})
             st.rerun()
 
-    selected_page = st.radio(
-        "選擇單一指標頁",
-        MACRO_PAGES,
-        horizontal=True,
-        key="macro_single_page_radio",
-    )
-
+    selected_page = st.radio("選擇單一指標頁", MACRO_PAGES, horizontal=True, key="macro_single_page_radio")
     rows = cache["series"].get(selected_page) or MACRO_DEFAULT_SERIES[selected_page]
     df_m = pd.DataFrame(rows)
+    src_name, stance, impact = MACRO_META.get(selected_page, ("官方公開資料", "中性", ""))
 
     latest = df_m["數值"].iloc[-1]
     prev = df_m["數值"].iloc[-2] if len(df_m) >= 2 else latest
     unit = df_m["單位"].iloc[-1] if "單位" in df_m.columns else ""
 
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3, c4 = st.columns(4)
     c1.metric("最新數值", f"{latest} {unit}", f"{float(latest) - float(prev):+g}")
     c2.metric("統計期數", f"{len(df_m)} 期")
     c3.metric("最新期間", str(df_m["期間"].iloc[-1]))
+    c4.metric("房市關聯研判", stance)
+
+    st.info(f"**資料來源**：{src_name}｜**對地產影響**：{impact}")
 
     fig_m = px.line(df_m, x="期間", y="數值", markers=True, title=f"{selected_page} 走勢")
+    fig_m.update_traces(line=dict(width=3, color="#1E3A5F"), marker=dict(size=8, color="#B89758"))
     fig_m.update_layout(height=340, margin=dict(l=20, r=20, t=45, b=20))
     st.plotly_chart(fig_m, use_container_width=True, key=f"macro_chart_{selected_page}")
 
-    with st.expander("📋 數值明細與手動補登", expanded=False):
+    with st.expander("📋 數值明細與手動補登", expanded=True):
         edited = st.data_editor(
             df_m,
             use_container_width=True,
             hide_index=True,
             num_rows="dynamic",
+            column_config={
+                "期間": st.column_config.TextColumn("期間", width="small"),
+                "數值": st.column_config.NumberColumn("數值", format="%.3f"),
+                "單位": st.column_config.TextColumn("單位", width="small"),
+            },
             key=f"macro_editor_{selected_page}",
         )
         if st.button("💾 儲存此頁數值", key=f"macro_save_{selected_page}"):
@@ -645,7 +654,7 @@ def render_macro_tab():
         for n in news_items:
             st.markdown(
                 f'<div class="news-card"><a class="news-title" href="{n["link"]}" target="_blank">'
-                f'{n["title"]}</a><div class="news-meta">{n["source"]} · {n["pub"]}</div></div>',
+                f'{html.escape(n["title"])}</a><div class="news-meta">{html.escape(n["source"])} · {html.escape(n["pub"])}</div></div>',
                 unsafe_allow_html=True,
             )
     else:
