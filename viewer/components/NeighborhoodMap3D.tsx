@@ -34,12 +34,15 @@ type DayStoryStep = {
 };
 
 const BASEMAPS = [
-  { id: "voyager-layer", label: "清透藍白" },
-  { id: "nlsc-layer", label: "國土測繪" },
+  { id: "emap2-layer", label: "清透灰白" },
+  { id: "nlsc-layer", label: "標準電子" },
   { id: "sat-layer", label: "衛星航照" },
 ] as const;
 
-function makeWindowPattern(baseHex: string, lightHex: string): ImageData {
+function makeWindowPattern(
+  baseHex: string,
+  lightHex: string,
+): { width: number; height: number; data: Uint8Array } {
   const size = 64;
   const canvas = document.createElement("canvas");
   canvas.width = size;
@@ -55,7 +58,8 @@ function makeWindowPattern(baseHex: string, lightHex: string): ImageData {
       ctx.fillRect(x, y + 2, 6, 4.5);
     }
   }
-  return ctx.getImageData(0, 0, size, size);
+  const img = ctx.getImageData(0, 0, size, size);
+  return { width: size, height: size, data: new Uint8Array(img.data.buffer) };
 }
 
 function makeCasePoly(c: MarketCase3D): Array<[number, number]> {
@@ -221,14 +225,13 @@ export default function NeighborhoodMap3D({
       style: {
         version: 8,
         sources: {
-          voyager: {
+          emap2: {
             type: "raster",
             tiles: [
-              "https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
-              "https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
+              "https://wmts.nlsc.gov.tw/wmts/EMAP2/default/GoogleMapsCompatible/{z}/{y}/{x}",
             ],
             tileSize: 256,
-            attribution: "© OpenStreetMap · CARTO",
+            attribution: "內政部國土測繪中心",
           },
           nlsc: {
             type: "raster",
@@ -249,11 +252,11 @@ export default function NeighborhoodMap3D({
         },
         layers: [
           {
-            id: "voyager-layer",
+            id: "emap2-layer",
             type: "raster",
-            source: "voyager",
+            source: "emap2",
             layout: { visibility: "visible" },
-            paint: { "raster-saturation": -0.18, "raster-brightness-min": 0.08, "raster-contrast": -0.05 },
+            paint: { "raster-brightness-min": 0.06, "raster-contrast": -0.06 },
           },
           { id: "nlsc-layer", type: "raster", source: "nlsc", layout: { visibility: "none" } },
           { id: "sat-layer", type: "raster", source: "sat", layout: { visibility: "none" } },
@@ -268,10 +271,16 @@ export default function NeighborhoodMap3D({
     });
 
     map.on("load", () => {
-      map.addImage("win-high", makeWindowPattern("#E76D5E", "rgba(255,235,230,0.48)"));
-      map.addImage("win-low", makeWindowPattern("#4BB787", "rgba(225,255,242,0.46)"));
-      map.addImage("win-none", makeWindowPattern("#8397A8", "rgba(235,244,252,0.42)"));
-      map.addImage("win-hero", makeWindowPattern("#D4A644", "rgba(255,247,222,0.55)"));
+      let hasPattern = false;
+      try {
+        map.addImage("win-high", makeWindowPattern("#E76D5E", "rgba(255,235,230,0.48)"));
+        map.addImage("win-low", makeWindowPattern("#4BB787", "rgba(225,255,242,0.46)"));
+        map.addImage("win-none", makeWindowPattern("#8397A8", "rgba(235,244,252,0.42)"));
+        map.addImage("win-hero", makeWindowPattern("#D4A644", "rgba(255,247,222,0.55)"));
+        hasPattern = true;
+      } catch {
+        hasPattern = false;
+      }
 
       // 1. 完整雙北 8 條捷運彩線 + 車站小圓點
       map.addSource("mrt-all-lines", { type: "geojson", data: buildMrtLinesGeoJson() });
@@ -338,13 +347,16 @@ export default function NeighborhoodMap3D({
         data: { type: "FeatureCollection", features: compFeats },
       });
       (["high", "low", "none"] as const).forEach((tier) => {
+        const fallbackHex = tier === "high" ? "#E76D5E" : tier === "low" ? "#4BB787" : "#8397A8";
         map.addLayer({
           id: `comp-3d-${tier}`,
           type: "fill-extrusion",
           source: "comp-3d",
           filter: ["==", ["get", "price_tier"], tier],
           paint: {
-            "fill-extrusion-pattern": `win-${tier}`,
+            ...(hasPattern
+              ? { "fill-extrusion-pattern": `win-${tier}` }
+              : { "fill-extrusion-color": fallbackHex }),
             "fill-extrusion-height": ["get", "height_m"],
             "fill-extrusion-base": 0,
             "fill-extrusion-opacity": 0.88,
@@ -380,7 +392,9 @@ export default function NeighborhoodMap3D({
         type: "fill-extrusion",
         source: "hero-building",
         paint: {
-          "fill-extrusion-pattern": "win-hero",
+          ...(hasPattern
+            ? { "fill-extrusion-pattern": "win-hero" }
+            : { "fill-extrusion-color": "#D4A644" }),
           "fill-extrusion-height": ["get", "height"],
           "fill-extrusion-base": 0,
           "fill-extrusion-opacity": 0.96,

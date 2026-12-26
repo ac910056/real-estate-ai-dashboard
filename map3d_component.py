@@ -316,7 +316,7 @@ def build_maplibre_3d_html(
 <div class="hud-controls">
   <button id="btn2d" class="btn-mode {'' if initial_3d else 'active'}" onclick="setMode(false)">2D 平面</button>
   <button id="btn3d" class="btn-mode {'active' if initial_3d else ''}" onclick="setMode(true)">3D 大樓</button>
-  <button id="btnStyle" class="btn-mode" onclick="cycleBasemap()">底圖：清透藍白</button>
+  <button id="btnStyle" class="btn-mode" onclick="cycleBasemap()">底圖：清透灰白</button>
 </div>
 
 <div class="legend-box">
@@ -338,8 +338,8 @@ let is3D = {'true' if initial_3d else 'false'};
 let manualLocked2D = false;
 let basemapIdx = 0;
 const BASEMAPS = [
-  {{ id: 'voyager-layer', label: '底圖：清透藍白' }},
-  {{ id: 'nlsc-layer', label: '底圖：國土測繪' }},
+  {{ id: 'emap2-layer', label: '底圖：清透灰白' }},
+  {{ id: 'nlsc-layer', label: '底圖：標準電子' }},
   {{ id: 'sat-layer',  label: '底圖：衛星航照' }}
 ];
 
@@ -358,20 +358,18 @@ function makeWindowPattern(baseHex, lightHex) {{
       ctx.fillRect(x, y + 2, 6, 4.5);
     }}
   }}
-  return ctx.getImageData(0, 0, size, size);
+  const img = ctx.getImageData(0, 0, size, size);
+  return {{ width: size, height: size, data: new Uint8Array(img.data.buffer) }};
 }}
 
 const mapStyle = {{
   version: 8,
   sources: {{
-    voyager: {{
+    emap2: {{
       type: 'raster',
-      tiles: [
-        'https://a.basemaps.cartocdn.com/rastertiles/voyager/{{z}}/{{x}}/{{y}}@2x.png',
-        'https://b.basemaps.cartocdn.com/rastertiles/voyager/{{z}}/{{x}}/{{y}}@2x.png'
-      ],
+      tiles: ['https://wmts.nlsc.gov.tw/wmts/EMAP2/default/GoogleMapsCompatible/{{z}}/{{y}}/{{x}}'],
       tileSize: 256,
-      attribution: '© OpenStreetMap · CARTO'
+      attribution: '內政部國土測繪中心'
     }},
     nlsc: {{
       type: 'raster',
@@ -387,7 +385,7 @@ const mapStyle = {{
     }}
   }},
   layers: [
-    {{ id: 'voyager-layer', type: 'raster', source: 'voyager', layout: {{ visibility: 'visible' }}, paint: {{ 'raster-saturation': -0.18, 'raster-brightness-min': 0.08, 'raster-contrast': -0.05 }} }},
+    {{ id: 'emap2-layer', type: 'raster', source: 'emap2', layout: {{ visibility: 'visible' }}, paint: {{ 'raster-brightness-min': 0.06, 'raster-contrast': -0.06 }} }},
     {{ id: 'nlsc-layer', type: 'raster', source: 'nlsc', layout: {{ visibility: 'none' }} }},
     {{ id: 'sat-layer',  type: 'raster', source: 'sat',  layout: {{ visibility: 'none' }} }}
   ]
@@ -482,9 +480,15 @@ window.flyTo3D = function(lon, lat) {{
 }};
 
 map.on('load', () => {{
-  map.addImage('win-high', makeWindowPattern('#E76D5E', 'rgba(255,235,230,0.48)'));
-  map.addImage('win-low',  makeWindowPattern('#4BB787', 'rgba(225,255,242,0.46)'));
-  map.addImage('win-none', makeWindowPattern('#8397A8', 'rgba(235,244,252,0.42)'));
+  let hasPattern = false;
+  try {{
+    map.addImage('win-high', makeWindowPattern('#E76D5E', 'rgba(255,235,230,0.48)'));
+    map.addImage('win-low',  makeWindowPattern('#4BB787', 'rgba(225,255,242,0.46)'));
+    map.addImage('win-none', makeWindowPattern('#8397A8', 'rgba(235,244,252,0.42)'));
+    hasPattern = true;
+  }} catch (e) {{
+    hasPattern = false;
+  }}
 
   // 1. 重劃區區塊與均價標籤
   if (!SINGLE_MODE) {{
@@ -524,18 +528,21 @@ map.on('load', () => {{
   map.addSource('cases-pt',   {{ type: 'geojson', data: PT_DATA }});
 
   ['high', 'low', 'none'].forEach((tier) => {{
+    const fallbackHex = tier === 'high' ? '#E76D5E' : (tier === 'low' ? '#4BB787' : '#8397A8');
+    const paintObj = {{
+      'fill-extrusion-height': ['get', 'height_m'],
+      'fill-extrusion-base': 0,
+      'fill-extrusion-opacity': 0.90,
+      'fill-extrusion-vertical-gradient': true
+    }};
+    if (hasPattern) {{ paintObj['fill-extrusion-pattern'] = 'win-' + tier; }}
+    else {{ paintObj['fill-extrusion-color'] = fallbackHex; }}
     map.addLayer({{
       id: 'cases-3d-' + tier,
       type: 'fill-extrusion',
       source: 'cases-poly',
       filter: ['==', ['get', 'tier'], tier],
-      paint: {{
-        'fill-extrusion-pattern': 'win-' + tier,
-        'fill-extrusion-height': ['get', 'height_m'],
-        'fill-extrusion-base': 0,
-        'fill-extrusion-opacity': 0.90,
-        'fill-extrusion-vertical-gradient': true
-      }}
+      paint: paintObj
     }});
   }});
 

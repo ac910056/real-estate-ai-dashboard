@@ -155,7 +155,10 @@ function tierColor(tier: MarketCase3D["price_tier"]): string {
   return "#8195A6"; // 冷銀灰（無近期預售成交）
 }
 
-function makeWindowPattern(baseHex: string, lightHex: string): ImageData {
+function makeWindowPattern(
+  baseHex: string,
+  lightHex: string,
+): { width: number; height: number; data: Uint8Array } {
   const size = 64;
   const canvas = document.createElement("canvas");
   canvas.width = size;
@@ -172,12 +175,13 @@ function makeWindowPattern(baseHex: string, lightHex: string): ImageData {
       ctx.fillRect(x, y + 2, 6, 4.5);
     }
   }
-  return ctx.getImageData(0, 0, size, size);
+  const img = ctx.getImageData(0, 0, size, size);
+  return { width: size, height: size, data: new Uint8Array(img.data.buffer) };
 }
 
 const BASEMAPS = [
-  { id: "voyager-layer", label: "清透藍白" },
-  { id: "nlsc-layer", label: "國土測繪" },
+  { id: "emap2-layer", label: "清透灰白" },
+  { id: "nlsc-layer", label: "標準電子" },
   { id: "sat-layer", label: "衛星航照" },
 ] as const;
 
@@ -192,6 +196,7 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
   const [keyword, setKeyword] = useState("");
   const [is3D, setIs3D] = useState(true);
   const [basemapIdx, setBasemapIdx] = useState(0);
+  const [mapReady, setMapReady] = useState(false);
 
   const districts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -271,14 +276,13 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
       style: {
         version: 8,
         sources: {
-          voyager: {
+          emap2: {
             type: "raster",
             tiles: [
-              "https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
-              "https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
+              "https://wmts.nlsc.gov.tw/wmts/EMAP2/default/GoogleMapsCompatible/{z}/{y}/{x}",
             ],
             tileSize: 256,
-            attribution: "© OpenStreetMap · CARTO",
+            attribution: "內政部國土測繪中心",
           },
           nlsc: {
             type: "raster",
@@ -299,18 +303,18 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
         },
         layers: [
           {
-            id: "voyager-layer",
+            id: "emap2-layer",
             type: "raster",
-            source: "voyager",
+            source: "emap2",
             layout: { visibility: "visible" },
-            paint: { "raster-saturation": -0.18, "raster-brightness-min": 0.08, "raster-contrast": -0.05 },
+            paint: { "raster-brightness-min": 0.06, "raster-contrast": -0.06 },
           },
           { id: "nlsc-layer", type: "raster", source: "nlsc", layout: { visibility: "none" } },
           { id: "sat-layer", type: "raster", source: "sat", layout: { visibility: "none" } },
         ],
       },
-      center: [121.482, 25.048],
-      zoom: 12.6,
+      center: [121.474, 25.048],
+      zoom: 13.3,
       pitch: 56,
       bearing: -16,
       canvasContextAttributes: { antialias: true },
@@ -320,10 +324,16 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
 
     map.on("load", () => {
-      // 產生三套半透明玻璃窗格立面貼圖（珊瑚紅 / 翡翠綠 / 銀灰）
-      map.addImage("win-high", makeWindowPattern("#E76D5E", "rgba(255,235,230,0.48)"));
-      map.addImage("win-low", makeWindowPattern("#4BB787", "rgba(225,255,242,0.46)"));
-      map.addImage("win-none", makeWindowPattern("#8397A8", "rgba(235,244,252,0.42)"));
+      // 產生三套半透明玻璃窗格立面貼圖（相容 MapLibre v5，失敗自動回退純色立體大樓）
+      let hasPattern = false;
+      try {
+        map.addImage("win-high", makeWindowPattern("#E76D5E", "rgba(255,238,233,0.50)"));
+        map.addImage("win-low", makeWindowPattern("#4BB787", "rgba(226,255,243,0.48)"));
+        map.addImage("win-none", makeWindowPattern("#8397A8", "rgba(236,245,252,0.44)"));
+        hasPattern = true;
+      } catch {
+        hasPattern = false;
+      }
 
       // 1. 熱門重劃區粉紅／藍邊多邊形
       const zoneFeats = REDEV_ZONES.map((z) => ({
@@ -408,7 +418,9 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
         source: "market-polys",
         filter: ["==", ["get", "price_tier"], "high"],
         paint: {
-          "fill-extrusion-pattern": "win-high",
+          ...(hasPattern
+            ? { "fill-extrusion-pattern": "win-high" }
+            : { "fill-extrusion-color": "#E76D5E" }),
           "fill-extrusion-height": ["get", "height_m"],
           "fill-extrusion-base": 0,
           "fill-extrusion-opacity": 0.9,
@@ -421,7 +433,9 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
         source: "market-polys",
         filter: ["==", ["get", "price_tier"], "low"],
         paint: {
-          "fill-extrusion-pattern": "win-low",
+          ...(hasPattern
+            ? { "fill-extrusion-pattern": "win-low" }
+            : { "fill-extrusion-color": "#4BB787" }),
           "fill-extrusion-height": ["get", "height_m"],
           "fill-extrusion-base": 0,
           "fill-extrusion-opacity": 0.9,
@@ -434,7 +448,9 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
         source: "market-polys",
         filter: ["==", ["get", "price_tier"], "none"],
         paint: {
-          "fill-extrusion-pattern": "win-none",
+          ...(hasPattern
+            ? { "fill-extrusion-pattern": "win-none" }
+            : { "fill-extrusion-color": "#8397A8" }),
           "fill-extrusion-height": ["get", "height_m"],
           "fill-extrusion-base": 0,
           "fill-extrusion-opacity": 0.84,
@@ -484,6 +500,7 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
       };
       syncZoneVis();
       map.on("zoom", syncZoneVis);
+      setMapReady(true);
     });
 
     mapRef.current = map;
@@ -499,7 +516,7 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
   // 隨篩選更新 3D 大樓 GeoJSON 與視窗內的紅／綠價格圓角標籤
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || !mapReady) return;
 
     const updateLayers = () => {
       const polySrc = map.getSource("market-polys") as maplibregl.GeoJSONSource | undefined;
@@ -592,7 +609,7 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
     } else {
       map.once("load", updateLayers);
     }
-  }, [filteredCases, selectedDist, keyword, router]);
+  }, [mapReady, filteredCases, selectedDist, keyword, router]);
 
   const toggle3D = () => {
     const map = mapRef.current;
