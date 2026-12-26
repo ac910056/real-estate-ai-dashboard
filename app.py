@@ -4701,45 +4701,151 @@ with tab1:
             st_folium(m, width=None, height=440, key=f"area_map_{deal_mode}", returned_objects=[])
             st.caption(f"已定位 {len(markers_data)} / {min(len(proj_stats), 60)} 個標的（優先以 176351 地號／門牌定位，快取於 geo_cache.json）。")
 
-            with st.expander("⚔️ 多案競品 PK 矩陣（一次勾選 2～6 案並排比較）", expanded=True):
-                pk_candidates = sorted(df["建案名稱"].dropna().unique().tolist())
-                pk_selected = st.multiselect("選擇要 PK 的建案", pk_candidates, max_selections=6, key=f"pk_sel_{deal_mode}")
-                if len(pk_selected) >= 2:
-                    pk_rows = []
-                    for name in pk_selected:
-                        sub = df[df["建案名稱"] == name].copy()
-                        if exclude_bad and "是否排除" in sub.columns:
-                            sub = sub[sub["是否排除"] != "是"]
-                        if exclude_special and "備註" in sub.columns:
-                            sub = sub[~sub["備註"].astype(str).str.contains("露|特|裝", na=False)]
-                        span = calc_months_span(sub["交易年月"])
-                        pk_park = sub[sub["車位價(萬)"] > 0]["車位價(萬)"]
-                        sub_dist = sub["行政區"].iloc[0] if len(sub) > 0 else ""
-                        b_spec = lookup_176351_spec(presale_backup_df, name, sub_dist)
-                        ref_u_str, abs_rate_str = "-", "-"
-                        if b_spec and b_spec.get("棟戶規劃"):
-                            m_u = re.search(r"(\d+)", str(b_spec["棟戶規劃"]))
-                            if m_u and int(m_u.group(1)) > 0:
-                                ref_u = int(m_u.group(1))
-                                ref_u_str = f"{ref_u}戶"
-                                abs_rate_str = f"{min(round(len(sub) / ref_u * 100, 1), 100.0)}%"
-                        pk_rows.append({
-                            "建案名稱": name,
-                            "成交筆數": len(sub),
-                            "備查戶數": ref_u_str,
-                            "實登去化率": abs_rate_str,
-                            "平均單價(萬/坪)": round(sub["扣車位單價"].mean(), 2) if len(sub) > 0 else 0,
-                            "單價區間": f"{sub['扣車位單價'].min():.1f}–{sub['扣車位單價'].max():.1f}" if len(sub) > 0 else "-",
-                            "平均總價(萬)": round(sub["總價(萬)"].mean(), 0) if len(sub) > 0 else 0,
-                            "車位均價(萬)": round(pk_park.mean(), 0) if len(pk_park) > 0 else "-",
-                            "月均去化(戶/月)": round(len(sub) / span, 2) if len(sub) > 0 else 0,
-                        })
-                    pk_df = pd.DataFrame(pk_rows)
-                    base_price = pk_df["平均單價(萬/坪)"].mean()
-                    pk_df["相對均價差(%)"] = (
-                        ((pk_df["平均單價(萬/坪)"] / base_price - 1) * 100).round(1) if base_price > 0 else 0.0
-                    )
-                    st.dataframe(pk_df, use_container_width=True, hide_index=True)
+            with st.expander("📑 多案基本資料＋選配總體指標一鍵匯出 PPT", expanded=True):
+                multi_candidates = sorted(df["建案名稱"].dropna().unique().tolist())
+                multi_selected = st.multiselect(
+                    "勾選要匯出的建案（可選多個）",
+                    multi_candidates,
+                    max_selections=12,
+                    key=f"multi_pptx_cases_{deal_mode}",
+                )
+                selected_macros_pptx = st.multiselect(
+                    "選配：帶入 PPT 的總體與房市指標",
+                    MACRO_PAGES,
+                    default=["CPI（消費者物價指數）", "營造工程物價指數", "房貸利率／貸款負擔率"],
+                    key=f"multi_pptx_macros_{deal_mode}",
+                )
+                if multi_selected and PPTX_AVAILABLE:
+                    if st.button("📊 一鍵匯出多案 PPT", type="primary", key=f"btn_multi_pptx_{deal_mode}"):
+                        prs = Presentation()
+                        prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
+                        blank = prs.slide_layouts[6]
+                        macro_cache = _macro_load_cache()
+                        entries = []
+
+                        for cn in multi_selected:
+                            sub = df[df["建案名稱"] == cn].copy()
+                            if exclude_bad and "是否排除" in sub.columns:
+                                sub = sub[sub["是否排除"] != "是"]
+                            if exclude_special and "備註" in sub.columns:
+                                sub = sub[~sub["備註"].astype(str).str.contains("露|特|裝", na=False)]
+                            sub["_net_ping"] = (sub["建坪"] - sub["車位坪"]).apply(round_half_up_1)
+                            sub["_bucket"] = sub["_net_ping"].apply(ping_bucket_label)
+                            m_map = sub.groupby("交易年月")["建案名稱"].count().to_dict()
+                            b_map = {
+                                b: {
+                                    "cnt": int(len(sub[sub["_bucket"] == b])),
+                                    "avg_price": float(sub[sub["_bucket"] == b]["總價(萬)"].mean()),
+                                }
+                                for b in PING_BUCKETS
+                                if not sub[sub["_bucket"] == b].empty
+                            }
+                            sub_dist = sub["行政區"].iloc[0] if len(sub) > 0 else ""
+                            b_spec = lookup_176351_spec(presale_backup_df, cn, sub_dist)
+                            ov_c = spec_overrides.get(cn, {})
+                            specs = [
+                                f"建案名稱：{cn}",
+                                f"行政區：{sub_dist or '-'}",
+                                f"成交筆數：{len(sub)} 筆",
+                                f"扣車位均價：{sub['扣車位單價'].mean():.1f} 萬/坪" if not sub.empty else "扣車位均價：-",
+                                f"平均總價：{sub['總價(萬)'].mean():,.0f} 萬" if not sub.empty else "平均總價：-",
+                                f"使用分區：{ov_c.get('使用分區') or b_spec.get('使用分區') or '待補齊'}",
+                                f"基地面積：{ov_c.get('基地面積') or b_spec.get('基地面積') or '待補齊'}",
+                                f"樓層規劃：{ov_c.get('樓層規劃') or b_spec.get('樓層規劃') or '待補齊'}",
+                            ]
+                            media_ref = (media_meta.get(cn) or {}).get("perspective", "")
+                            persp_p = _ensure_local_media_file(media_ref, cn, "perspective")
+                            entries.append({"name": cn, "monthly_map": m_map, "bucket_map": b_map})
+
+                            s = prs.slides.add_slide(blank)
+                            _add_rect_bar(s, Inches(0.50), Inches(0.24), Inches(0.06), Inches(0.46), "B89758")
+                            r_t = s.shapes.add_textbox(Inches(0.68), Inches(0.18), Inches(11.8), Inches(0.56)).text_frame.paragraphs[0].add_run()
+                            r_t.text, r_t.font.name, r_t.font.size, r_t.font.bold = cn, "Noto Serif TC", Pt(24), True
+                            tbl = s.shapes.add_table(len(specs), 2, Inches(6.58), Inches(1.10), Inches(6.25), Inches(5.80)).table
+                            tbl.columns[0].width, tbl.columns[1].width = Inches(1.35), Inches(4.90)
+                            for i, line in enumerate(specs):
+                                k, v = line.split("：", 1) if "：" in line else (line, "")
+                                bg = "F8FAFC" if i % 2 == 0 else "FFFFFF"
+                                _style_cell(tbl.cell(i, 0), k.strip(), size=10.5, bold=True, bg=bg, align=PP_ALIGN.LEFT)
+                                _style_cell(tbl.cell(i, 1), v.strip(), size=10.5, bg=bg, align=PP_ALIGN.LEFT)
+                            _add_rect_bar(s, Inches(0.50), Inches(1.10), Inches(5.78), Inches(5.80), "FFFFFF", line_hex="E2E8F0")
+                            _add_picture_contain(s, persp_p, Inches(0.56), Inches(1.16), Inches(5.66), Inches(5.68))
+
+                        if selected_macros_pptx:
+                            sm = prs.slides.add_slide(blank)
+                            _add_rect_bar(sm, Inches(0.50), Inches(0.24), Inches(0.06), Inches(0.46), "B89758")
+                            r_m = sm.shapes.add_textbox(Inches(0.68), Inches(0.18), Inches(11.8), Inches(0.56)).text_frame.paragraphs[0].add_run()
+                            r_m.text, r_m.font.name, r_m.font.size, r_m.font.bold = "總體與房市指標摘要", "Noto Serif TC", Pt(24), True
+                            tm = sm.shapes.add_table(len(selected_macros_pptx) + 1, 5, Inches(0.50), Inches(1.15), Inches(12.33), Inches(5.60)).table
+                            for ci, w in enumerate([2.8, 1.3, 1.5, 1.7, 5.03]):
+                                tm.columns[ci].width = Inches(w)
+                            for ci, h in enumerate(["指標", "期間", "最新數值", "研判", "房市關聯"]):
+                                _style_cell(tm.cell(0, ci), h, size=10.5, bold=True, color="FFFFFF", bg="1E3A5F")
+                            s_map = macro_cache.get("series") or {}
+                            for ri, name in enumerate(selected_macros_pptx, start=1):
+                                rows_m = s_map.get(name) or MACRO_DEFAULT_SERIES.get(name) or []
+                                last_m = rows_m[-1] if rows_m else {"期間": "-", "數值": "-", "單位": ""}
+                                _, stance, impact = MACRO_META.get(name, ("-", "中性", ""))
+                                bg = "FFFFFF" if ri % 2 == 1 else "F8FAFC"
+                                for ci, val in enumerate([name, last_m.get("期間", "-"), f"{last_m.get('數值', '-')} {last_m.get('單位', '')}", stance, impact]):
+                                    _style_cell(tm.cell(ri, ci), str(val), size=9.5, bold=(ci in (0, 3)), bg=bg, align=(PP_ALIGN.LEFT if ci in (0, 4) else PP_ALIGN.CENTER))
+
+                        # 倒數第 2 頁：各匯出個案每月去化分析
+                        s_mo = prs.slides.add_slide(blank)
+                        _add_rect_bar(s_mo, Inches(0.50), Inches(0.24), Inches(0.06), Inches(0.46), "B89758")
+                        r_mo = s_mo.shapes.add_textbox(Inches(0.68), Inches(0.18), Inches(11.8), Inches(0.56)).text_frame.paragraphs[0].add_run()
+                        r_mo.text, r_mo.font.name, r_mo.font.size, r_mo.font.bold = "匯出個案｜每月去化分析", "Noto Serif TC", Pt(24), True
+                        yms = sorted({ym for e in entries for ym in e["monthly_map"].keys()})[-10:]
+                        cols_m = ["建案名稱"] + yms + ["合計"]
+                        tmo = s_mo.shapes.add_table(len(entries) + 1, len(cols_m), Inches(0.50), Inches(1.15), Inches(12.33), Inches(5.65)).table
+                        tmo.columns[0].width = Inches(2.20)
+                        ow = Inches((12.33 - 2.20) / max(len(cols_m) - 1, 1))
+                        for ci in range(1, len(cols_m)):
+                            tmo.columns[ci].width = ow
+                        for ci, h in enumerate(cols_m):
+                            _style_cell(tmo.cell(0, ci), h, size=9.5, bold=True, color="FFFFFF", bg="1E3A5F")
+                        for ri, e in enumerate(entries, start=1):
+                            bg = "FFFFFF" if ri % 2 == 1 else "F8FAFC"
+                            _style_cell(tmo.cell(ri, 0), e["name"], size=9.5, bold=True, bg=bg, align=PP_ALIGN.LEFT)
+                            tot = 0
+                            for ci, ym in enumerate(yms, start=1):
+                                v = int(e["monthly_map"].get(ym, 0))
+                                tot += v
+                                _style_cell(tmo.cell(ri, ci), str(v) if v else "-", size=9.5, bg=bg)
+                            _style_cell(tmo.cell(ri, len(cols_m) - 1), f"{tot}戶", size=9.5, bold=True, color="B45309", bg=bg)
+
+                        # 最後 1 頁：扣車位坪數分級去化表（戶數＋平均總價）
+                        s_bk = prs.slides.add_slide(blank)
+                        _add_rect_bar(s_bk, Inches(0.50), Inches(0.24), Inches(0.06), Inches(0.46), "B89758")
+                        r_bk = s_bk.shapes.add_textbox(Inches(0.68), Inches(0.18), Inches(11.8), Inches(0.56)).text_frame.paragraphs[0].add_run()
+                        r_bk.text, r_bk.font.name, r_bk.font.size, r_bk.font.bold = "匯出個案｜扣車位坪數分級去化分析", "Noto Serif TC", Pt(24), True
+                        cols_b = ["建案名稱"] + PING_BUCKETS
+                        tbk = s_bk.shapes.add_table(len(entries) + 1, len(cols_b), Inches(0.50), Inches(1.15), Inches(12.33), Inches(5.65)).table
+                        tbk.columns[0].width = Inches(2.05)
+                        bw = Inches((12.33 - 2.05) / len(PING_BUCKETS))
+                        for ci in range(1, len(cols_b)):
+                            tbk.columns[ci].width = bw
+                        for ci, h in enumerate(cols_b):
+                            _style_cell(tbk.cell(0, ci), h, size=9.5, bold=True, color="FFFFFF", bg="1E3A5F")
+                        for ri, e in enumerate(entries, start=1):
+                            bg = "FFFFFF" if ri % 2 == 1 else "F8FAFC"
+                            _style_cell(tbk.cell(ri, 0), e["name"], size=9.5, bold=True, bg=bg, align=PP_ALIGN.LEFT)
+                            for ci, b in enumerate(PING_BUCKETS, start=1):
+                                info = e["bucket_map"].get(b)
+                                txt = f"{info['cnt']}戶\n均{info['avg_price']:,.0f}萬" if info else "-"
+                                _style_cell(tbk.cell(ri, ci), txt, size=8.8, bold=bool(info), bg=bg)
+
+                        buf = io.BytesIO()
+                        prs.save(buf)
+                        st.session_state[f"multi_pptx_bytes_{deal_mode}"] = buf.getvalue()
+                    if st.session_state.get(f"multi_pptx_bytes_{deal_mode}"):
+                        st.download_button(
+                            "⬇️ 下載多案業主簡報.pptx",
+                            data=st.session_state[f"multi_pptx_bytes_{deal_mode}"],
+                            file_name=f"雙北_{deal_mode}_多案簡報.pptx",
+                            mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                            use_container_width=True,
+                        )
     else:
         row2_left, row2_right = st.columns([1.05, 1.05], gap="small")
         with row2_left:
