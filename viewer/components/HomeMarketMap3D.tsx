@@ -1279,12 +1279,12 @@ export default function HomeMarketMap3D({
                   );
                   return diff >= 0 ? (
                     <span className="diff-high">
-                      ▲ 高於{drawerCase.district.replace(/^新北市|^台北市/, "")}區均價（
+                      ▲ 高於{drawerCase.district.replace(/^新北市|^台北市/, "")}均價（
                       {drawerCase.district_avg_price}萬）+{diff} 萬/坪
                     </span>
                   ) : (
                     <span className="diff-low">
-                      ▼ 低於{drawerCase.district.replace(/^新北市|^台北市/, "")}區均價（
+                      ▼ 低於{drawerCase.district.replace(/^新北市|^台北市/, "")}均價（
                       {drawerCase.district_avg_price}萬）{diff} 萬/坪
                     </span>
                   );
@@ -1359,7 +1359,8 @@ export default function HomeMarketMap3D({
                           </div>
                           <div className="case-lvr-meta">
                             <span>
-                              {tx.tx_date} · {tx.floor}F
+                              {tx.tx_date} ·{" "}
+                              {/[層樓F]$/.test(tx.floor) ? tx.floor : `${tx.floor}F`}
                               {tx.total_floors ? `/${tx.total_floors}F` : ""}
                             </span>
                             {tx.layout ? <em>{tx.layout}</em> : null}
