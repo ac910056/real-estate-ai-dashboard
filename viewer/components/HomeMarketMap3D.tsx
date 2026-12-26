@@ -138,8 +138,9 @@ function makeBuildingRing(c: MarketCase3D): Array<[number, number]> {
     }
   }
   const r = Math.min(Math.max(17 + Math.sqrt(Math.max(c.tx_count, 1)) * 1.15, 17), 30);
-  const dLat = r / 111320;
-  const dLon = r / (111320 * Math.max(Math.cos((c.lat * Math.PI) / 180), 0.5));
+  const r2 = r * 1.32;
+  const dLat = r2 / 111320;
+  const dLon = r2 / (111320 * Math.max(Math.cos((c.lat * Math.PI) / 180), 0.5));
   return [
     [c.lon - dLon, c.lat - dLat * 0.85],
     [c.lon + dLon, c.lat - dLat * 0.85],
@@ -307,7 +308,11 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
             type: "raster",
             source: "emap2",
             layout: { visibility: "visible" },
-            paint: { "raster-brightness-min": 0.06, "raster-contrast": -0.06 },
+            paint: {
+              "raster-saturation": -0.42,
+              "raster-brightness-min": 0.14,
+              "raster-contrast": -0.08,
+            },
           },
           { id: "nlsc-layer", type: "raster", source: "nlsc", layout: { visibility: "none" } },
           { id: "sat-layer", type: "raster", source: "sat", layout: { visibility: "none" } },
@@ -463,7 +468,7 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
         id: "market-dots",
         type: "circle",
         source: "market-pts",
-        maxzoom: 14.3,
+        maxzoom: 13.0,
         paint: {
           "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 4.5, 13.5, 7],
           "circle-color": ["get", "color"],
@@ -604,11 +609,7 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
       }
     };
 
-    if (map.isStyleLoaded()) {
-      updateLayers();
-    } else {
-      map.once("load", updateLayers);
-    }
+    updateLayers();
   }, [mapReady, filteredCases, selectedDist, keyword, router]);
 
   const toggle3D = () => {
