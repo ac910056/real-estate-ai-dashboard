@@ -54,11 +54,14 @@ export default function FloorRuler({
         ref={trackRef}
         className="ruler-track"
         onPointerDown={(e) => {
+          if ((e.target as HTMLElement).closest("button")) return;
           e.currentTarget.setPointerCapture(e.pointerId);
           floorFromPointer(e.clientY);
         }}
         onPointerMove={(e) => {
-          if (e.buttons === 1) floorFromPointer(e.clientY);
+          if (e.buttons === 1 && e.currentTarget.hasPointerCapture(e.pointerId)) {
+            floorFromPointer(e.clientY);
+          }
         }}
       >
         <div className="ruler-line" />
@@ -70,6 +73,7 @@ export default function FloorRuler({
               type="button"
               className={`ruler-tick ${activeFloor === f ? "active" : ""}`}
               style={{ top: `${topPct}%` }}
+              onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
                 onSelectFloor(f);
@@ -90,6 +94,7 @@ export default function FloorRuler({
               <button
                 type="button"
                 className="ruler-open-btn"
+                onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
                   onOpenFloor(activeFloor);
