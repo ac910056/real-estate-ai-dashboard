@@ -5040,12 +5040,19 @@ with tab2:
 
 # === TAB 4：新聞動態（只留地產新聞與個案新聞） ===
 with tab3:
-    st.markdown("#### 新聞動態")
+    col_nl, col_nr = st.columns([3.2, 1.0])
+    with col_nl:
+        st.markdown("#### 新聞動態")
+    with col_nr:
+        if st.button("🔄 更新新聞", key="btn_refresh_news_tab", use_container_width=True):
+            _macro_fetch_rss.clear()
+            st.rerun()
     news_topic = st.radio(
         "新聞主題",
         ["地產新聞", "個案新聞"],
         horizontal=True,
         label_visibility="collapsed",
+        key="news_topic_radio",
     )
     fallback_queries = []
     if news_topic == "地產新聞":
@@ -5059,11 +5066,11 @@ with tab3:
             q = f"{dist_label} 建案 房市"
             fallback_queries = ["雙北 預售屋 建案"]
 
-    news_list = fetch_real_estate_news(q)
+    news_list = _macro_fetch_rss(q, limit=12)
     used_fallback_q = ""
     if not news_list:
         for fq in fallback_queries:
-            news_list = fetch_real_estate_news(fq)
+            news_list = _macro_fetch_rss(fq, limit=12)
             if news_list:
                 used_fallback_q = fq
                 break
@@ -5074,14 +5081,14 @@ with tab3:
         for item in news_list:
             st.markdown(
                 f'<div class="news-card"><a class="news-title" href="{item["link"]}" target="_blank">'
-                f'{item["title"]}</a><div class="news-meta">{item["source"]} · {item["pub_date"]}</div></div>',
+                f'{html.escape(item["title"])}</a><div class="news-meta">{html.escape(item["source"])} · {html.escape(item["pub"])}</div></div>',
                 unsafe_allow_html=True,
             )
     else:
         search_target = clean_case_query if (not is_area_view and news_topic == "個案新聞") else q
         st.link_button(
             f"🔍 在 Google 新聞搜尋「{search_target}」",
-            f"[https://news.google.com/search?q=](https://news.google.com/search?q=){urllib.parse.quote(search_target)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant",
+            f"https://news.google.com/search?q={urllib.parse.quote(search_target)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant",
             use_container_width=True,
         )
 
