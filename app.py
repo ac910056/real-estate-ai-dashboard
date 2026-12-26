@@ -120,29 +120,35 @@ MOI_OPENDATA_PAGE_URL = "https://plvr.land.moi.gov.tw/Opendata"
 MEDIA_DIR = "case_media"
 os.makedirs(MEDIA_DIR, exist_ok=True)
 
-# --- 總體與房市指標（9 項：CCI 為消費者信心指數；營造工程物價指數獨立一頁） ---
+# --- 總體與房市指標（已拆分為 12 項，每項獨立一頁） ---
 MACRO_CACHE_FILE = "app_macro_cache.json"
 MACRO_PAGES = [
     "CPI（消費者物價指數）",
     "CCI（消費者信心指數）",
     "營造工程物價指數",
-    "家戶人口／戶量變化",
-    "租金／租房指數",
-    "房貸利率／貸款負擔率",
+    "家戶人口變化",
+    "戶量變化",
+    "CPI 房租指數",
+    "五大行庫房貸利率",
+    "貸款負擔率",
     "M1B/M2 貨幣供給",
-    "央行重貼現率／五大行庫利率",
-    "核發建照／使照宅數與房貸違約率／購屋負擔率",
+    "核發建照／使照宅數",
+    "房貸違約率",
+    "購屋負擔率",
 ]
 MACRO_META = {
-    "CPI（消費者物價指數）": ("主計總處", "中性偏緊", "高於 2% 警戒線時央行偏緊，壓抑槓桿買盤；長期強化抗通膨資產敘事。"),
-    "CCI（消費者信心指數）": ("中央大學", "視走勢而定", "看屋與耐久財信心指標；回升有利成交，下滑則決策拉長。"),
-    "營造工程物價指數": ("主計總處", "成本支撐／毛利壓力", "建材與工資居高墊高造價地板，對已購客偏心理支撐，對建商考驗成本與工期。"),
-    "家戶人口／戶量變化": ("內政部戶政司", "結構利多（小宅化）", "戶量走低代表家戶拆分與小家庭增加，支撐 1～2 房去化；大坪數需靠地段稀缺。"),
-    "租金／租房指數": ("主計總處／內政部", "偏多", "租金走高推升「租不如買」體感，對首購與收租型產品具下檔支撐。"),
-    "房貸利率／貸款負擔率": ("央行／內政部", "偏空／壓力測試", "利率與負擔率上升壓縮可貸額度與月付能力，對高總價與蛋白區影響較大。"),
-    "M1B/M2 貨幣供給": ("中央銀行", "流動性觀察", "資金動能指標；M1B 增速高於 M2 常伴隨股市與資產題材熱度。"),
-    "央行重貼現率／五大行庫利率": ("中央銀行", "政策風向", "直接牽動換屋族與首購族資金成本及銀行放款態度。"),
-    "核發建照／使照宅數與房貸違約率／購屋負擔率": ("內政部／聯徵與銀行", "供給與體質", "建照看未來供給壓力、使照看交屋量；違約率低代表基本面尚穩，負擔率高則限縮追價。"),
+    "CPI（消費者物價指數）": ("行政院主計總處", "中性偏緊（利空槓桿／利多抗通膨）", "CPI 年增走高會提高央行維持緊縮的機率、壓抑貸款買盤；但長期通膨也強化抗通膨資產敘事。"),
+    "CCI（消費者信心指數）": ("中央大學台灣經濟發展研究中心", "視走勢而定", "中央大學每月公布，反映購屋與耐久財信心；回升有利看屋與成交，下滑則決策拉長。"),
+    "營造工程物價指數": ("行政院主計總處", "利多已購客／利空建商毛利", "建材與工資居高會墊高新案造價地板，對銷售端是「跌價空間有限」的理由，對建商則是成本控管壓力。"),
+    "家戶人口變化": ("內政部戶政司", "結構觀察", "觀察總戶數與人口結構變化，與戶量分開看能更準確判斷區域剛性需求。"),
+    "戶量變化": ("內政部戶政司", "利多小宅／中性大坪數", "每戶人口數下滑代表家戶拆分與小家庭增加，支撐 1～2 房去化；換屋大坪數更依賴地段稀缺。"),
+    "CPI 房租指數": ("行政院主計總處", "偏多", "官方正式名稱為 CPI 房租類指數；租金走高強化「租不如買」體感，對首購與收租型產品具下檔支撐。"),
+    "五大行庫房貸利率": ("中央銀行", "偏空／資金成本壓力", "直接影響首購與換屋族月付能力與審核緊度，利率上行時對高總價與蛋白區去化較不利。"),
+    "貸款負擔率": ("內政部不動產資訊平台", "偏空／購買力上限", "衡量房貸支出占家戶可支配所得比例，攀升代表追價空間受限。"),
+    "M1B/M2 貨幣供給": ("中央銀行", "流動性觀察", "資金動能指標；M1B 年增高於 M2（黃金交叉）常伴隨股市與資產題材熱度。"),
+    "核發建照／使照宅數": ("內政部／各縣市建管", "供給節奏觀察", "建照代表未來 2～4 年潛在供給，使照代表完工交屋量；兩者同看可評估餘屋與競品壓力。"),
+    "房貸違約率": ("銀行局／聯徵中心", "基本面體質", "違約率維持低檔代表自住客還款能力尚穩；若上升則需留意法拍與信用緊縮風險。"),
+    "購屋負擔率": ("內政部不動產資訊平台", "偏空／議價阻力", "反映房價所得比與利率綜合壓力，居高不下會拉長成交談判期。"),
 }
 MACRO_DEFAULT_SERIES = {
     "CPI（消費者物價指數）": [
@@ -168,7 +174,15 @@ MACRO_DEFAULT_SERIES = {
         {"期間": "2026-10", "數值": 111.4, "單位": "指數"},
         {"期間": "2026-11", "數值": 111.6, "單位": "指數"},
     ],
-    "家戶人口／戶量變化": [
+    "家戶人口變化": [
+        {"期間": "114Q1", "數值": 925.0, "單位": "萬戶"},
+        {"期間": "114Q2", "數值": 929.5, "單位": "萬戶"},
+        {"期間": "114Q3", "數值": 933.2, "單位": "萬戶"},
+        {"期間": "114Q4", "數值": 937.8, "單位": "萬戶"},
+        {"期間": "115Q1", "數值": 941.0, "單位": "萬戶"},
+        {"期間": "115Q2", "數值": 945.4, "單位": "萬戶"},
+    ],
+    "戶量變化": [
         {"期間": "114Q1", "數值": 2.51, "單位": "人/戶"},
         {"期間": "114Q2", "數值": 2.50, "單位": "人/戶"},
         {"期間": "114Q3", "數值": 2.49, "單位": "人/戶"},
@@ -176,7 +190,7 @@ MACRO_DEFAULT_SERIES = {
         {"期間": "115Q1", "數值": 2.47, "單位": "人/戶"},
         {"期間": "115Q2", "數值": 2.46, "單位": "人/戶"},
     ],
-    "租金／租房指數": [
+    "CPI 房租指數": [
         {"期間": "2026-06", "數值": 108.4, "單位": "指數"},
         {"期間": "2026-07", "數值": 108.9, "單位": "指數"},
         {"期間": "2026-08", "數值": 109.3, "單位": "指數"},
@@ -184,12 +198,17 @@ MACRO_DEFAULT_SERIES = {
         {"期間": "2026-10", "數值": 110.0, "單位": "指數"},
         {"期間": "2026-11", "數值": 110.3, "單位": "指數"},
     ],
-    "房貸利率／貸款負擔率": [
+    "五大行庫房貸利率": [
         {"期間": "2026-06", "數值": 2.31, "單位": "利率%"},
         {"期間": "2026-07", "數值": 2.31, "單位": "利率%"},
         {"期間": "2026-08", "數值": 2.31, "單位": "利率%"},
         {"期間": "2026-09", "數值": 2.315, "單位": "利率%"},
         {"期間": "2026-10", "數值": 2.312, "單位": "利率%"},
+    ],
+    "貸款負擔率": [
+        {"期間": "114Q4", "數值": 44.2, "單位": "%"},
+        {"期間": "115Q1", "數值": 44.8, "單位": "%"},
+        {"期間": "115Q2", "數值": 45.1, "單位": "%"},
     ],
     "M1B/M2 貨幣供給": [
         {"期間": "2026-06", "數值": 4.2, "單位": "年增%"},
@@ -197,28 +216,35 @@ MACRO_DEFAULT_SERIES = {
         {"期間": "2026-08", "數值": 4.8, "單位": "年增%"},
         {"期間": "2026-09", "數值": 5.1, "單位": "年增%"},
     ],
-    "央行重貼現率／五大行庫利率": [
-        {"期間": "2026-06", "數值": 2.00, "單位": "%"},
-        {"期間": "2026-07", "數值": 2.00, "單位": "%"},
-        {"期間": "2026-08", "數值": 2.00, "單位": "%"},
-        {"期間": "2026-09", "數值": 2.00, "單位": "%"},
+    "核發建照／使照宅數": [
+        {"期間": "114Q4", "數值": 3.2, "單位": "萬宅"},
+        {"期間": "115Q1", "數值": 2.9, "單位": "萬宅"},
+        {"期間": "115Q2", "數值": 3.1, "單位": "萬宅"},
     ],
-    "核發建照／使照宅數與房貸違約率／購屋負擔率": [
+    "房貸違約率": [
         {"期間": "114Q4", "數值": 0.07, "單位": "逾放%"},
         {"期間": "115Q1", "數值": 0.07, "單位": "逾放%"},
         {"期間": "115Q2", "數值": 0.08, "單位": "逾放%"},
+    ],
+    "購屋負擔率": [
+        {"期間": "114Q4", "數值": 43.9, "單位": "%"},
+        {"期間": "115Q1", "數值": 44.5, "單位": "%"},
+        {"期間": "115Q2", "數值": 44.8, "單位": "%"},
     ],
 }
 MACRO_QUERIES = {
     "CPI（消費者物價指數）": "台灣 消費者物價指數 CPI 年增率 主計總處",
     "CCI（消費者信心指數）": "台灣 消費者信心指數 CCI 中央大學",
-    "營造工程物價指數": "營造工程物價指數 主計總處 建材 房市",
-    "家戶人口／戶量變化": "台灣 戶量 每戶人口數 內政部",
-    "租金／租房指數": "台灣 房租指數 租金 住宅價格指數 內政部",
-    "房貸利率／貸款負擔率": "五大銀行 房貸利率 央行 貸款負擔率 內政部",
-    "M1B/M2 貨幣供給": "M1B M2 貨幣供給 央行 房市",
-    "央行重貼現率／五大行庫利率": "央行 重貼現率 五大銀行 房貸利率",
-    "核發建照／使照宅數與房貸違約率／購屋負擔率": "核發建照 使照 宅數 房貸違約率 購屋負擔率",
+    "營造工程物價指數": "營造工程物價指數 主計總處 建材",
+    "家戶人口變化": "台灣 戶數 人口 內政部",
+    "戶量變化": "台灣 每戶人口數 戶量 內政部",
+    "CPI 房租指數": "CPI 房租指數 租金 主計總處",
+    "五大行庫房貸利率": "五大銀行 房貸利率 央行",
+    "貸款負擔率": "貸款負擔率 內政部 房貸",
+    "M1B/M2 貨幣供給": "M1B M2 貨幣供給 央行",
+    "核發建照／使照宅數": "核發建照 使照 宅數 內政部",
+    "房貸違約率": "房貸 逾放比 違約率 銀行",
+    "購屋負擔率": "購屋負擔率 房價所得比 內政部",
 }
 
 AUTO_LOOKUP_COOLDOWN_SEC = 600
@@ -592,13 +618,12 @@ def _macro_refresh_all(cache: dict) -> dict:
 
 def render_macro_tab():
     cache = _macro_load_cache()
-    if not cache.get("series"):
-        cache = _macro_refresh_all(cache)
+    series_map = cache.get("series") or {k: list(v) for k, v in MACRO_DEFAULT_SERIES.items()}
 
     top_l, top_r = st.columns([3.2, 1.0])
     with top_l:
         st.markdown("#### 📊 總體與房市指標（每項獨立一頁）")
-        st.caption(f"最近自動更新：{cache.get('updated_at', '尚未更新')}（台灣時間）｜來源：Google 新聞 RSS ＋ 快取／手動補登")
+        st.caption(f"最近自動更新：{cache.get('updated_at', '尚未更新')}（台灣時間）｜切頁僅讀快取，按更新才抓 RSS")
     with top_r:
         if st.button("🔄 立即自動抓最新資料", key="macro_btn_refresh_all", use_container_width=True):
             _macro_fetch_rss.clear()
@@ -607,26 +632,48 @@ def render_macro_tab():
             st.rerun()
 
     selected_page = st.radio("選擇單一指標頁", MACRO_PAGES, horizontal=True, key="macro_single_page_radio")
-    rows = cache["series"].get(selected_page) or MACRO_DEFAULT_SERIES[selected_page]
+    rows = series_map.get(selected_page) or MACRO_DEFAULT_SERIES.get(selected_page) or []
     df_m = pd.DataFrame(rows)
     src_name, stance, impact = MACRO_META.get(selected_page, ("官方公開資料", "中性", ""))
 
-    latest = df_m["數值"].iloc[-1]
+    latest = df_m["數值"].iloc[-1] if not df_m.empty else "-"
     prev = df_m["數值"].iloc[-2] if len(df_m) >= 2 else latest
-    unit = df_m["單位"].iloc[-1] if "單位" in df_m.columns else ""
+    unit = df_m["單位"].iloc[-1] if (not df_m.empty and "單位" in df_m.columns) else ""
+    delta_txt = (
+        f"{float(latest) - float(prev):+g}"
+        if isinstance(latest, (int, float)) and isinstance(prev, (int, float))
+        else None
+    )
 
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("最新數值", f"{latest} {unit}", f"{float(latest) - float(prev):+g}")
+    c1, c2, c3, c4 = st.columns([1.1, 0.9, 1.0, 1.6])
+    c1.metric("最新數值", f"{latest} {unit}", delta_txt)
     c2.metric("統計期數", f"{len(df_m)} 期")
-    c3.metric("最新期間", str(df_m["期間"].iloc[-1]))
-    c4.metric("房市關聯研判", stance)
+    c3.metric("最新期間", str(df_m["期間"].iloc[-1]) if not df_m.empty else "-")
+    c4.markdown(
+        f"<div style='white-space:normal;word-break:break-word;font-size:0.92rem;padding-top:10px;'>"
+        f"<b>房市關聯研判：</b>{html.escape(stance)}</div>",
+        unsafe_allow_html=True,
+    )
 
-    st.info(f"**資料來源**：{src_name}｜**對地產影響**：{impact}")
+    st.markdown(
+        f"<div class='insight-box' style='white-space:normal;word-break:break-word;'>"
+        f"<div class='insight-title'>💡 指標小結與房市關聯性</div>"
+        f"<div><b>資料來源：</b>{html.escape(src_name)}</div>"
+        f"<div><b>對地產影響：</b>{html.escape(impact)}</div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
 
-    fig_m = px.line(df_m, x="期間", y="數值", markers=True, title=f"{selected_page} 走勢")
-    fig_m.update_traces(line=dict(width=3, color="#1E3A5F"), marker=dict(size=8, color="#B89758"))
-    fig_m.update_layout(height=340, margin=dict(l=20, r=20, t=45, b=20))
-    st.plotly_chart(fig_m, use_container_width=True, key=f"macro_chart_{selected_page}")
+    if not df_m.empty:
+        fig_m = px.line(df_m, x="期間", y="數值", markers=True, text="數值", title=f"{selected_page} 走勢")
+        fig_m.update_traces(
+            line=dict(width=3, color="#1E3A5F"),
+            marker=dict(size=8, color="#B89758"),
+            textposition="top center",
+            texttemplate="%{text}",
+        )
+        fig_m.update_layout(height=360, margin=dict(l=24, r=24, t=52, b=24))
+        st.plotly_chart(fig_m, use_container_width=True, key=f"macro_chart_{selected_page}")
 
     with st.expander("📋 數值明細與手動補登", expanded=True):
         edited = st.data_editor(
@@ -642,14 +689,15 @@ def render_macro_tab():
             key=f"macro_editor_{selected_page}",
         )
         if st.button("💾 儲存此頁數值", key=f"macro_save_{selected_page}"):
-            cache["series"][selected_page] = edited.to_dict("records")
+            series_map[selected_page] = edited.to_dict("records")
+            cache["series"] = series_map
             cache["updated_at"] = now_tw().strftime("%Y-%m-%d %H:%M")
             _macro_save_cache(cache)
             st.success("已儲存！")
             st.rerun()
 
     st.markdown("##### 📰 自動抓取的最新相關動態")
-    news_items = cache.get("news", {}).get(selected_page) or _macro_fetch_rss(MACRO_QUERIES[selected_page], limit=8)
+    news_items = cache.get("news", {}).get(selected_page) or []
     if news_items:
         for n in news_items:
             st.markdown(
@@ -658,7 +706,7 @@ def render_macro_tab():
                 unsafe_allow_html=True,
             )
     else:
-        st.caption("目前無法連上 RSS，保留快取數值。")
+        st.caption("尚未抓取此項 RSS 新聞；按右上角「🔄 立即自動抓最新資料」即可更新。")
 
 
 # --- 2 種簡報版型主題：原版白底極簡 + 精品雜誌刊物風 ---
@@ -4712,7 +4760,7 @@ with tab1:
                 selected_macros_pptx = st.multiselect(
                     "選配：帶入 PPT 的總體與房市指標",
                     MACRO_PAGES,
-                    default=["CPI（消費者物價指數）", "營造工程物價指數", "房貸利率／貸款負擔率"],
+                    default=["CPI（消費者物價指數）", "營造工程物價指數", "五大行庫房貸利率"],
                     key=f"multi_pptx_macros_{deal_mode}",
                 )
                 if multi_selected and PPTX_AVAILABLE:
@@ -4771,26 +4819,31 @@ with tab1:
                             _add_rect_bar(s, Inches(0.50), Inches(1.10), Inches(5.78), Inches(5.80), "FFFFFF", line_hex="E2E8F0")
                             _add_picture_contain(s, persp_p, Inches(0.56), Inches(1.16), Inches(5.66), Inches(5.68))
 
-                        if selected_macros_pptx:
+                        # 選配：總體指標每項獨立一頁＋折線圖（含點位數值）
+                        s_map = macro_cache.get("series") or {}
+                        for name in selected_macros_pptx:
                             sm = prs.slides.add_slide(blank)
                             _add_rect_bar(sm, Inches(0.50), Inches(0.24), Inches(0.06), Inches(0.46), "B89758")
                             r_m = sm.shapes.add_textbox(Inches(0.68), Inches(0.18), Inches(11.8), Inches(0.56)).text_frame.paragraphs[0].add_run()
-                            r_m.text, r_m.font.name, r_m.font.size, r_m.font.bold = "總體與房市指標摘要", "Noto Serif TC", Pt(24), True
-                            tm = sm.shapes.add_table(len(selected_macros_pptx) + 1, 5, Inches(0.50), Inches(1.15), Inches(12.33), Inches(5.60)).table
-                            for ci, w in enumerate([2.8, 1.3, 1.5, 1.7, 5.03]):
-                                tm.columns[ci].width = Inches(w)
-                            for ci, h in enumerate(["指標", "期間", "最新數值", "研判", "房市關聯"]):
-                                _style_cell(tm.cell(0, ci), h, size=10.5, bold=True, color="FFFFFF", bg="1E3A5F")
-                            s_map = macro_cache.get("series") or {}
-                            for ri, name in enumerate(selected_macros_pptx, start=1):
-                                rows_m = s_map.get(name) or MACRO_DEFAULT_SERIES.get(name) or []
-                                last_m = rows_m[-1] if rows_m else {"期間": "-", "數值": "-", "單位": ""}
-                                _, stance, impact = MACRO_META.get(name, ("-", "中性", ""))
-                                bg = "FFFFFF" if ri % 2 == 1 else "F8FAFC"
-                                for ci, val in enumerate([name, last_m.get("期間", "-"), f"{last_m.get('數值', '-')} {last_m.get('單位', '')}", stance, impact]):
-                                    _style_cell(tm.cell(ri, ci), str(val), size=9.5, bold=(ci in (0, 3)), bg=bg, align=(PP_ALIGN.LEFT if ci in (0, 4) else PP_ALIGN.CENTER))
+                            r_m.text, r_m.font.name, r_m.font.size, r_m.font.bold = f"總體指標｜{name}", "Noto Serif TC", Pt(22), True
+                            rows_m = s_map.get(name) or MACRO_DEFAULT_SERIES.get(name) or []
+                            src_m, stance_m, impact_m = MACRO_META.get(name, ("-", "中性", ""))
+                            tb_info = sm.shapes.add_textbox(Inches(0.50), Inches(0.86), Inches(12.33), Inches(0.75))
+                            p_info = tb_info.text_frame.paragraphs[0]
+                            p_info.text = f"來源：{src_m}｜研判：{stance_m}｜關聯：{impact_m}"
+                            p_info.font.size = Pt(10.5)
+                            if rows_m:
+                                df_p = pd.DataFrame(rows_m)
+                                cdata = CategoryChartData()
+                                cdata.categories = df_p["期間"].astype(str).tolist()
+                                cdata.add_series(name, pd.to_numeric(df_p["數值"], errors="coerce").fillna(0).tolist())
+                                ch = sm.shapes.add_chart(
+                                    XL_CHART_TYPE.LINE_MARKERS,
+                                    Inches(0.50), Inches(1.75), Inches(12.33), Inches(5.15), cdata,
+                                ).chart
+                                ch.series[0].has_data_labels = True
 
-                        # 倒數第 2 頁：各匯出個案每月去化分析
+                        # 倒數第 2 頁：各匯出個案每月去化分析（不含生活圈）
                         s_mo = prs.slides.add_slide(blank)
                         _add_rect_bar(s_mo, Inches(0.50), Inches(0.24), Inches(0.06), Inches(0.46), "B89758")
                         r_mo = s_mo.shapes.add_textbox(Inches(0.68), Inches(0.18), Inches(11.8), Inches(0.56)).text_frame.paragraphs[0].add_run()
@@ -4814,26 +4867,30 @@ with tab1:
                                 _style_cell(tmo.cell(ri, ci), str(v) if v else "-", size=9.5, bg=bg)
                             _style_cell(tmo.cell(ri, len(cols_m) - 1), f"{tot}戶", size=9.5, bold=True, color="B45309", bg=bg)
 
-                        # 最後 1 頁：扣車位坪數分級去化表（戶數＋平均總價）
+                        # 最後 1 頁：扣車位坪數分級去化分析（不含規劃戶、補平均總價）
                         s_bk = prs.slides.add_slide(blank)
                         _add_rect_bar(s_bk, Inches(0.50), Inches(0.24), Inches(0.06), Inches(0.46), "B89758")
                         r_bk = s_bk.shapes.add_textbox(Inches(0.68), Inches(0.18), Inches(11.8), Inches(0.56)).text_frame.paragraphs[0].add_run()
-                        r_bk.text, r_bk.font.name, r_bk.font.size, r_bk.font.bold = "匯出個案｜扣車位坪數分級去化分析", "Noto Serif TC", Pt(24), True
-                        cols_b = ["建案名稱"] + PING_BUCKETS
+                        r_bk.text, r_bk.font.name, r_bk.font.size, r_bk.font.bold = "匯出個案｜扣車位坪數分級去化分析（含平均總價）", "Noto Serif TC", Pt(22), True
+                        cols_b = ["建案名稱", "平均總價"] + PING_BUCKETS
                         tbk = s_bk.shapes.add_table(len(entries) + 1, len(cols_b), Inches(0.50), Inches(1.15), Inches(12.33), Inches(5.65)).table
-                        tbk.columns[0].width = Inches(2.05)
-                        bw = Inches((12.33 - 2.05) / len(PING_BUCKETS))
-                        for ci in range(1, len(cols_b)):
+                        tbk.columns[0].width = Inches(1.95)
+                        tbk.columns[1].width = Inches(1.15)
+                        bw = Inches((12.33 - 3.10) / len(PING_BUCKETS))
+                        for ci in range(2, len(cols_b)):
                             tbk.columns[ci].width = bw
                         for ci, h in enumerate(cols_b):
-                            _style_cell(tbk.cell(0, ci), h, size=9.5, bold=True, color="FFFFFF", bg="1E3A5F")
+                            _style_cell(tbk.cell(0, ci), h, size=9.0, bold=True, color="FFFFFF", bg="1E3A5F")
                         for ri, e in enumerate(entries, start=1):
                             bg = "FFFFFF" if ri % 2 == 1 else "F8FAFC"
-                            _style_cell(tbk.cell(ri, 0), e["name"], size=9.5, bold=True, bg=bg, align=PP_ALIGN.LEFT)
-                            for ci, b in enumerate(PING_BUCKETS, start=1):
+                            sub_e = df[df["建案名稱"] == e["name"]]
+                            avg_p_all = f"{sub_e['總價(萬)'].mean():,.0f}萬" if not sub_e.empty else "-"
+                            _style_cell(tbk.cell(ri, 0), e["name"], size=9.0, bold=True, bg=bg, align=PP_ALIGN.LEFT)
+                            _style_cell(tbk.cell(ri, 1), avg_p_all, size=9.0, bold=True, color="B45309", bg=bg)
+                            for ci, b in enumerate(PING_BUCKETS, start=2):
                                 info = e["bucket_map"].get(b)
                                 txt = f"{info['cnt']}戶\n均{info['avg_price']:,.0f}萬" if info else "-"
-                                _style_cell(tbk.cell(ri, ci), txt, size=8.8, bold=bool(info), bg=bg)
+                                _style_cell(tbk.cell(ri, ci), txt, size=8.5, bold=bool(info), bg=bg)
 
                         buf = io.BytesIO()
                         prs.save(buf)
