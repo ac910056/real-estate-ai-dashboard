@@ -9,6 +9,7 @@ import {
   beautifyCleanVectorStyle,
   buildLayeredBuildingFeatures,
   CLEAN_VECTOR_STYLE_URL,
+  ensureMapLibreWorker,
   NLSC_RASTER_STYLE,
   SAT_RASTER_STYLE,
 } from "@/lib/map_style";
@@ -678,6 +679,7 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
   // 初始化 MapLibre GL 3D 向量大地圖
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
+    ensureMapLibreWorker();
 
     const map = new maplibregl.Map({
       container: containerRef.current,
@@ -686,15 +688,20 @@ export default function HomeMarketMap3D({ cases, districtAvg }: Props) {
       zoom: 14.35,
       pitch: 60,
       bearing: -18,
-      canvasContextAttributes: { antialias: true },
+      canvasContextAttributes: { antialias: true, preserveDrawingBuffer: true },
       maxPitch: 74,
     });
 
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
 
-    map.on("load", () => {
+    let initialAttached = false;
+    const onInitialReady = () => {
+      if (initialAttached) return;
+      initialAttached = true;
       attachOverlayLayers(map, "vector");
-    });
+    };
+    map.once("style.load", onInitialReady);
+    map.once("load", onInitialReady);
 
     map.on("click", "market-3d-body", (e) => {
       const feat = e.features?.[0];

@@ -1,4 +1,17 @@
-import type * as maplibregl from "maplibre-gl";
+import * as maplibregl from "maplibre-gl";
+
+let workerConfigured = false;
+
+/** 確保 Next.js 打包環境下 MapLibre GL v6 Web Worker 指向 /public/maplibre-gl-worker.mjs，不致 404 */
+export function ensureMapLibreWorker(): void {
+  if (workerConfigured || typeof window === "undefined") return;
+  try {
+    maplibregl.setWorkerUrl("/maplibre-gl-worker.mjs");
+    workerConfigured = true;
+  } catch {
+    // ignore if already initialized
+  }
+}
 
 export const CLEAN_VECTOR_STYLE_URL = "https://tiles.openfreemap.org/styles/positron";
 
