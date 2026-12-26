@@ -876,7 +876,7 @@ function cycleBasemap() {{
 map.on('load', () => {{
   attachLayers('vector');
   map.on('moveend', syncOverlays);
-  ['cases-3d-body', 'cases-circle'].forEach(lid => {{
+  ['cases-3d-body', 'cases-2d-fill', 'cases-circle', 'cases-circle-2d'].forEach(lid => {{
     map.on('mouseenter', lid, () => {{ map.getCanvas().style.cursor = 'pointer'; }});
     map.on('mouseleave', lid, () => {{ map.getCanvas().style.cursor = ''; }});
     map.on('click', lid, (e) => {{
@@ -902,4 +902,3 @@ map.on('load', () => {{
 </body>
 </html>
 """
-  ['cases-3d-body', 'cases-2d-fill', 'cases-circle', 'cases-circle-2d'].forEach(lid => {{
