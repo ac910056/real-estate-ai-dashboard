@@ -1,0 +1,16 @@
+node_modules/
+.next/
+out/
+build/
+.DS_Store
+*.pem
+
+# 本機環境變數（僅提交 .env.example）
+.env
+.env.local
+.env*.local
+
+# 型別與快取
+next-env.d.ts
+*.tsbuildinfo
+.vercel

@@ -418,6 +418,119 @@ def sb_insert_row(table: str, row: dict) -> bool:
         return False
 
 
+# --- 3D 自主賞屋前台（viewer）設定 ---
+VIEWER_BASE_URL = str(
+    st.secrets.get("VIEWER_BASE_URL", os.environ.get("VIEWER_BASE_URL", ""))
+).rstrip("/")
+
+
+def viewer_url_for_case(case_key: str) -> str:
+    """回傳 3D 看屋前台的個案網址；未設定 VIEWER_BASE_URL 時回傳空字串。"""
+    if not VIEWER_BASE_URL or not str(case_key).strip():
+        return ""
+    return f"{VIEWER_BASE_URL}/view/{urllib.parse.quote(str(case_key).strip())}"
+
+
+def publish_case_to_viewer(
+    case_key: str,
+    display_name: str,
+    case_df: pd.DataFrame,
+    model_url: str = "",
+    latitude=None,
+    longitude=None,
+) -> tuple:
+    """把單一建案的棟別／戶別資料發布到 Supabase 的 project_models 與 project_units_3d。
+
+    回傳 (ok: bool, message: str)。
+    寫入一律使用 service_role key（若未設定則退回 publishable key，
+    此時必須在 Supabase 為這兩張表開放寫入權限）。
+    """
+    write_key = SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY
+    if not SUPABASE_REST_URL or not write_key:
+        return False, "尚未設定 Supabase 連線金鑰"
+    if case_df is None or case_df.empty:
+        return False, "此建案沒有可發布的戶別資料"
+
+    rows, seen, max_floor = [], set(), 0
+    for _, r in case_df.iterrows():
+        unit_no = str(r.get("戶號") or "").strip()
+        if not unit_no or unit_no.lower() == "nan":
+            continue
+        floor_no = parse_floor_num(r.get("樓層"))
+        if not floor_no:
+            continue
+        building = get_building_group(unit_no) or "A"
+        dedup_key = (building, int(floor_no), unit_no)
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+
+        net_ping = float(r.get("建坪") or 0) - float(r.get("車位坪") or 0)
+        trade_ym = str(r.get("交易年月") or "").strip()
+        rows.append({
+            "case_key": case_key,
+            "building": building,
+            "floor": int(floor_no),
+            "unit_no": unit_no,
+            "unit_type": str(r.get("格局") or "").strip() or None,
+            "area_ping": round(net_ping, 2) if net_ping > 0 else None,
+            "total_price": float(r.get("總價(萬)") or 0) or None,
+            "unit_price": float(r.get("扣車位單價") or 0) or None,
+            # 實價登錄揭露代表已成交；預售未售戶可於 Supabase 手動改為 available
+            "status": "sold" if trade_ym else "available",
+            "object_name": f"{building}_{int(floor_no)}_{unit_no}",
+        })
+        max_floor = max(max_floor, int(floor_no))
+
+    if not rows:
+        return False, "沒有可辨識的戶號／樓層，請先確認此案資料"
+
+    project_row = {
+        "case_key": case_key,
+        "display_name": display_name or case_key,
+        "building_model_url": model_url or None,
+        "latitude": latitude,
+        "longitude": longitude,
+        "max_floor": max_floor,
+        "is_published": True,
+    }
+
+    try:
+        resp = requests.post(
+            f"{SUPABASE_REST_URL}/project_models",
+            params={"on_conflict": "case_key"},
+            headers=_sb_write_headers("resolution=merge-duplicates,return=minimal"),
+            json=[project_row],
+            timeout=20,
+        )
+        if resp.status_code not in (200, 201, 204):
+            return False, f"寫入 project_models 失敗（HTTP {resp.status_code}）：{resp.text[:160]}"
+    except Exception as exc:
+        return False, f"寫入 project_models 失敗：{exc}"
+
+    written = 0
+    for start in range(0, len(rows), 300):
+        chunk = rows[start:start + 300]
+        try:
+            resp = requests.post(
+                f"{SUPABASE_REST_URL}/project_units_3d",
+                params={"on_conflict": "case_key,building,floor,unit_no"},
+                headers=_sb_write_headers("resolution=merge-duplicates,return=minimal"),
+                json=chunk,
+                timeout=30,
+            )
+        except Exception as exc:
+            return False, f"寫入 project_units_3d 失敗：{exc}"
+        if resp.status_code not in (200, 201, 204):
+            hint = ""
+            if resp.status_code in (401, 403):
+                hint = "（請確認已設定 SUPABASE_SERVICE_ROLE_KEY，或已在 Supabase 建立寫入政策）"
+            return False, f"寫入 project_units_3d 失敗（HTTP {resp.status_code}）：{resp.text[:160]}{hint}"
+        written += len(chunk)
+
+    return True, f"已發布「{display_name or case_key}」共 {written} 戶（最高 {max_floor}F）到 3D 看屋"
+
+
 def trigger_supabase_dedup():
     """呼叫 Supabase RPC dedup_lvr_transactions() 清理重複 dedup_key。"""
     write_key = SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY
@@ -4981,11 +5094,18 @@ with tab1:
                         type=["png", "jpg", "jpeg", "webp"],
                         key=f"up_f_{norm_selected_case}",
                     )
+                    up_model = st.file_uploader(
+                        "上傳建案 3D 模型（GLB／GLTF，選用；未上傳則由資料自動生成量體）",
+                        type=["glb", "gltf"],
+                        key=f"up_m_{norm_selected_case}",
+                    )
                     if st.button("💾 儲存並同步上傳圖片至 Supabase", key=f"btn_img_{norm_selected_case}", use_container_width=True):
                         if up_persp:
                             save_uploaded_media(norm_selected_case, "perspective", up_persp, media_meta)
                         if up_floor:
                             save_uploaded_media(norm_selected_case, "floorplan", up_floor, media_meta)
+                        if up_model:
+                            save_uploaded_media(norm_selected_case, "building_model", up_model, media_meta)
                         st.success("已同步儲存！僅此建案顯示。")
                         st.rerun()
 
@@ -5023,6 +5143,53 @@ with tab1:
                             st.success("已儲存！")
                             st.rerun()
 
+                with st.expander("🏠 3D 自主賞屋（發布與預覽）", expanded=False):
+                    st.caption(
+                        "把此案的棟別、戶別、坪數與成交單價發布到 3D 看屋前台，"
+                        "客戶可用手機直接開啟，不需登入 Streamlit。"
+                    )
+
+                    model_ref = case_media.get("building_model", "")
+                    if model_ref:
+                        st.caption(f"已綁定 3D 模型：`{model_ref}`")
+                    else:
+                        st.caption("尚未上傳 GLB 模型，前台會以「量體模式」呈現棟別與戶別。")
+
+                    if not VIEWER_BASE_URL:
+                        st.warning(
+                            "尚未設定 3D 前台網址。請在 Streamlit Secrets 加入 "
+                            '`VIEWER_BASE_URL = "https://你的-viewer.vercel.app"` 後重新啟動。'
+                        )
+                    else:
+                        st.caption(f"3D 前台：{VIEWER_BASE_URL}")
+
+                    pub_col1, pub_col2 = st.columns([1.15, 1])
+                    with pub_col1:
+                        if st.button(
+                            "🚀 發布此案到 3D 看屋",
+                            key=f"btn_pub3d_{norm_selected_case}",
+                            use_container_width=True,
+                        ):
+                            with st.spinner("正在寫入 Supabase..."):
+                                ok_pub, msg_pub = publish_case_to_viewer(
+                                    norm_selected_case,
+                                    clean_case_query,
+                                    case_df,
+                                    model_url=model_ref,
+                                )
+                            if ok_pub:
+                                st.success(msg_pub)
+                            else:
+                                st.error(msg_pub)
+                    with pub_col2:
+                        target_url_pub = viewer_url_for_case(norm_selected_case)
+                        if target_url_pub:
+                            st.link_button(
+                                "👁️ 開啟 3D 看屋",
+                                target_url_pub,
+                                use_container_width=True,
+                            )
+
                 if PPTX_AVAILABLE:
                     pptx_state_key = f"pptx_bytes_{deal_mode}_{norm_selected_case}_{n_filtered}_{avg_unit:.1f}"
                     if st.button("📊 產生此案業主簡報 PPT", key=f"btn_gen_{pptx_state_key}", use_container_width=True):
@@ -5058,6 +5225,13 @@ with tab1:
 
         with row2_right:
             with st.container(border=True):
+                target_url_3d = viewer_url_for_case(norm_selected_case)
+                if target_url_3d:
+                    st.link_button(
+                        "🏠 開啟 3D 自主賞屋",
+                        target_url_3d,
+                        use_container_width=True,
+                    )
                 if persp_ref:
                     st.markdown('<div class="spec-section-title">➢ 3D 外觀透視圖</div>', unsafe_allow_html=True)
                     st.image(persp_ref, use_container_width=True)
