@@ -144,8 +144,8 @@ def build_maplibre_3d_html(
 <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <style>
-  html, body {{ margin: 0; padding: 0; width: 100%; height: {height_px}px; overflow: hidden; font-family: 'Noto Sans TC', 'Microsoft JhengHei', sans-serif; background: #F1F5F9; }}
-  #map {{ width: 100%; height: 100%; border-radius: 12px; }}
+  html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; font-family: 'Noto Sans TC', 'Microsoft JhengHei', sans-serif; background: #F1F5F9; }}
+  #map {{ position: fixed; inset: 0; width: 100vw; height: 100vh; border-radius: 12px; }}
   .hud-top-left {{
     position: absolute; top: 12px; left: 12px; z-index: 10;
     display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
