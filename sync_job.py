@@ -198,8 +198,8 @@ def main():
 
         src = safe_str(row.get("__src_file", ""))
         city = "臺北市" if src.startswith("a_") else ("新北市" if src.startswith("f_") else "")
-        layers_info = pick_col(row, cols, "層棟戶數", "地上層數", "樓層")
-        total_units = pick_col(row, cols, "戶數", "棟戶", "層棟戶數")
+        layers_info = pick_col(row, cols, "地上層數", "總樓層", "樓層", "層棟戶數")
+        total_units = pick_col(row, cols, "總戶數", "戶數", "棟戶")
 
         by_key[ck] = {
             "case_key": ck,

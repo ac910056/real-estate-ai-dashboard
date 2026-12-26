@@ -64,9 +64,18 @@ import plotly.express as px
 import plotly.graph_objects as go
 import requests
 import streamlit as st
+import streamlit.components.v1 as st_components
 from google import genai
 from google.genai import types
 from openpyxl import Workbook
+
+from geo_engine import (
+    extract_building_floors,
+    in_taipei_bounds as _geo_in_taipei_bounds,
+    resolve_case_location,
+)
+from map3d_component import build_maplibre_3d_html
+from sales_board import render_sales_board_tab
 from openpyxl.formatting.rule import DataBarRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -388,13 +397,13 @@ def sb_fetch_kv_map(table: str, key_col: str, val_col: str, is_json: bool = True
 
 
 def sb_upsert_rows(table: str, rows: list, on_conflict: str) -> bool:
-    if not SUPABASE_REST_URL or not SUPABASE_KEY or not rows:
+    if not SUPABASE_REST_URL or not (SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY) or not rows:
         return False
     try:
         resp = requests.post(
             f"{SUPABASE_REST_URL}/{table}",
             params={"on_conflict": on_conflict},
-            headers=_sb_headers("resolution=merge-duplicates,return=minimal"),
+            headers=_sb_write_headers("resolution=merge-duplicates,return=minimal"),
             json=rows,
             timeout=15,
         )
@@ -404,12 +413,12 @@ def sb_upsert_rows(table: str, rows: list, on_conflict: str) -> bool:
 
 
 def sb_insert_row(table: str, row: dict) -> bool:
-    if not SUPABASE_REST_URL or not SUPABASE_KEY or not row:
+    if not SUPABASE_REST_URL or not (SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY) or not row:
         return False
     try:
         resp = requests.post(
             f"{SUPABASE_REST_URL}/{table}",
-            headers=_sb_headers("return=minimal"),
+            headers=_sb_write_headers("return=minimal"),
             json=row,
             timeout=15,
         )
@@ -550,14 +559,14 @@ def trigger_supabase_dedup():
 
 
 def sb_upload_media_bytes(case_key: str, slot: str, data_bytes: bytes, ext: str, mime: str):
-    if not SUPABASE_PROJECT_URL or not SUPABASE_KEY or not data_bytes:
+    if not SUPABASE_PROJECT_URL or not (SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY) or not data_bytes:
         return None
     safe_key = re.sub(r"[^\w\-]", "_", str(case_key).strip())
     if not safe_key.strip("_"):
         safe_key = f"case_{abs(hash(case_key)) % 10**8}"
     object_path = f"{safe_key}/{slot}{ext}"
     upload_url = f"{SUPABASE_PROJECT_URL}/storage/v1/object/{SUPABASE_MEDIA_BUCKET}/{object_path}"
-    headers = _sb_headers(content_type=mime or "image/png")
+    headers = _sb_write_headers(content_type=mime or "image/png")
     headers["x-upsert"] = "true"
     try:
         resp = requests.post(upload_url, headers=headers, data=data_bytes, timeout=25)
@@ -644,7 +653,15 @@ def _macro_load_cache() -> dict:
             with open(MACRO_CACHE_FILE, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception:
-            return {}
+            pass
+    cloud_m = sb_fetch_kv_map("macro_indicators_cache", "cache_key", "payload", is_json=True)
+    if isinstance(cloud_m, dict) and isinstance(cloud_m.get("main"), dict):
+        try:
+            with open(MACRO_CACHE_FILE, "w", encoding="utf-8") as f:
+                json.dump(cloud_m["main"], f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+        return cloud_m["main"]
     return {}
 
 
@@ -654,6 +671,159 @@ def _macro_save_cache(payload: dict) -> None:
             json.dump(payload, f, ensure_ascii=False, indent=2)
     except Exception:
         pass
+    try:
+        sb_upsert_rows(
+            "macro_indicators_cache",
+            [{"cache_key": "main", "payload": payload}],
+            "cache_key",
+        )
+    except Exception:
+        pass
+
+
+@st.cache_data(ttl=300)
+def load_cloud_geo_cache() -> dict:
+    """從 Supabase case_geo_cache 載入全團隊共用的精準經緯度與地籍外框快取，並與本機快取合併。"""
+    merged = {}
+    if os.path.exists(GEO_CACHE_FILE):
+        try:
+            with open(GEO_CACHE_FILE, "r", encoding="utf-8") as f:
+                raw_local = json.load(f)
+            if isinstance(raw_local, dict):
+                merged.update(raw_local)
+        except Exception:
+            pass
+    if not SUPABASE_REST_URL or not SUPABASE_KEY:
+        return merged
+    try:
+        offset, page_size = 0, 1000
+        for _ in range(10):
+            h = _sb_headers()
+            h["Range-Unit"] = "items"
+            h["Range"] = f"{offset}-{offset + page_size - 1}"
+            r = requests.get(
+                f"{SUPABASE_REST_URL}/case_geo_cache",
+                params={"select": "case_key,district,lat,lon,bbox,source,query_text,is_manual"},
+                headers=h,
+                timeout=12,
+            )
+            if r.status_code not in (200, 206):
+                break
+            rows = r.json() or []
+            if not rows:
+                break
+            for row in rows:
+                ck = str(row.get("case_key") or "").strip()
+                if ck and row.get("lat") is not None and row.get("lon") is not None:
+                    merged[ck] = {
+                        "lat": float(row["lat"]),
+                        "lon": float(row["lon"]),
+                        "bbox": row.get("bbox"),
+                        "source": row.get("source") or "cache",
+                        "query_text": row.get("query_text") or "",
+                        "is_manual": bool(row.get("is_manual", False)),
+                        "district": row.get("district") or "",
+                    }
+            if len(rows) < page_size:
+                break
+            offset += page_size
+    except Exception:
+        pass
+    return merged
+
+
+def save_cloud_geo_record(case_key: str, rec: dict) -> bool:
+    """將單筆精準座標（含 176351 地號 bbox）同時寫入本機 geo_cache.json 與 Supabase case_geo_cache。"""
+    if not case_key or not isinstance(rec, dict):
+        return False
+    local_map = load_json_cache(GEO_CACHE_FILE)
+    if not isinstance(local_map, dict):
+        local_map = {}
+    local_map[case_key] = rec
+    save_json_cache(GEO_CACHE_FILE, local_map)
+    ok = sb_upsert_rows(
+        "case_geo_cache",
+        [{
+            "case_key": case_key,
+            "district": str(rec.get("district") or ""),
+            "lat": float(rec["lat"]),
+            "lon": float(rec["lon"]),
+            "bbox": rec.get("bbox"),
+            "source": str(rec.get("source") or "unknown"),
+            "query_text": str(rec.get("query_text") or ""),
+            "is_manual": bool(rec.get("is_manual", False)),
+        }],
+        "case_key",
+    )
+    try:
+        load_cloud_geo_cache.clear()
+    except Exception:
+        pass
+    return ok
+
+
+def sync_licenses_df_to_supabase(df_lic: pd.DataFrame, city_code: str) -> tuple:
+    """將新北／台北建照與使照快取同步寫入 Supabase licenses_cache（每批 300 筆）。"""
+    if df_lic is None or df_lic.empty:
+        return False, 0, "無資料"
+    if not SUPABASE_REST_URL or not (SUPABASE_SERVICE_ROLE_KEY or SUPABASE_KEY):
+        return False, 0, "未設定 Supabase 金鑰"
+    rows = []
+    for _, r in df_lic.head(3000).iterrows():
+        payload = {}
+        for c in df_lic.columns:
+            v = r.get(c)
+            if pd.notna(v) and str(v).strip() not in ("", "nan", "None"):
+                payload[str(c)] = str(v).strip()
+        lic_no = payload.get("執照號碼") or payload.get("建照號碼") or payload.get("使照號碼") or payload.get("license_no") or ""
+        lic_type = payload.get("執照類型") or ("使照" if "使" in lic_no else ("建照" if "建" in lic_no else "mixed"))
+        raw_key = f"{city_code}|{lic_type}|{lic_no}|{payload.get('行政區', '')}|{payload.get('起造人', '')}"
+        lic_key = f"{city_code}_{hashlib.md5(raw_key.encode('utf-8')).hexdigest()[:16]}"
+        rows.append({
+            "lic_key": lic_key,
+            "city": city_code,
+            "lic_type": str(lic_type)[:20],
+            "license_no": str(lic_no)[:80],
+            "payload": payload,
+        })
+    written = 0
+    for i in range(0, len(rows), 300):
+        if sb_upsert_rows("licenses_cache", rows[i : i + 300], "lic_key"):
+            written += len(rows[i : i + 300])
+    return written > 0, written, f"已同步 {written} 筆 {city_code} 建/使照至 Supabase"
+
+
+@st.cache_data(ttl=600)
+def load_supabase_licenses_df(city_code: str) -> pd.DataFrame:
+    if not SUPABASE_REST_URL or not SUPABASE_KEY:
+        return pd.DataFrame()
+    out_rows = []
+    try:
+        offset, page_size = 0, 1000
+        for _ in range(5):
+            h = _sb_headers()
+            h["Range-Unit"] = "items"
+            h["Range"] = f"{offset}-{offset + page_size - 1}"
+            r = requests.get(
+                f"{SUPABASE_REST_URL}/licenses_cache",
+                params={"select": "payload", "city": f"eq.{city_code}"},
+                headers=h,
+                timeout=12,
+            )
+            if r.status_code not in (200, 206):
+                break
+            chunk = r.json() or []
+            if not chunk:
+                break
+            for item in chunk:
+                if isinstance(item.get("payload"), dict):
+                    out_rows.append(item["payload"])
+            if len(chunk) < page_size:
+                break
+            offset += page_size
+    except Exception:
+        pass
+    return pd.DataFrame(out_rows) if out_rows else pd.DataFrame()
 
 
 @st.cache_data(ttl=1800)
@@ -915,33 +1085,71 @@ st.markdown(f"""
     .hero-big-num {{ font-size: 4.15rem; font-weight: 800; color: {T['text']}; line-height: 1; letter-spacing: -0.02em; }}
     .hero-big-unit {{ font-size: 1.28rem; font-weight: 600; color: {T['muted']}; margin-left: 6px; }}
     .hero-sub-label {{ font-size: 0.98rem; color: {T['muted']}; margin-top: 8px; }}
-    .hero-speed-num {{ font-size: 2.75rem; font-weight: 800; color: {T['spec_title']}; line-height: 1; }}
+    .hero-speed-num {{ font-size: 2.75rem; font-weight: 800; color: {T['spec_title']}; line-height: 1; font-variant-numeric: tabular-nums; }}
     .hero-speed-unit {{ font-size: 1.08rem; font-weight: 600; color: {T['muted']}; margin-left: 4px; }}
 
     .mini-grid {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 6px; }}
     .mini-chip {{
         background: {T['chip_bg']}; border: 1px solid {T['border']};
-        border-radius: 10px; padding: 13px 15px;
+        border-radius: 10px; padding: 13px 15px; transition: border-color .18s ease, box-shadow .18s ease;
     }}
+    .mini-chip:hover {{ border-color: {T['accent']}; box-shadow: 0 3px 10px rgba(15,23,42,0.06); }}
     .mini-label {{ font-size: 0.86rem; color: {T['muted']}; margin-bottom: 4px; }}
-    .mini-val {{ font-size: 1.32rem; font-weight: 800; color: {T['text']}; }}
+    .mini-val {{ font-size: 1.32rem; font-weight: 800; color: {T['text']}; font-variant-numeric: tabular-nums; }}
     .mini-unit {{ font-size: 0.84rem; font-weight: 500; color: {T['muted']}; margin-left: 3px; }}
 
+    /* 精裝排行榜卡片（質感名次徽章 + 等寬對齊數字 + 視覺比例條） */
     .case-row-card {{
         display: flex; align-items: center; justify-content: space-between;
-        padding: 12px 16px; border: 1px solid {T['border']}; border-radius: 10px;
-        background: #FFFFFF; margin-bottom: 6px;
+        padding: 13px 18px; border: 1px solid {T['border']}; border-radius: 12px;
+        background: {T['card_bg']}; margin-bottom: 8px;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.035);
+        transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease;
     }}
-    .case-row-left {{ display: flex; align-items: flex-start; gap: 12px; }}
-    .case-icon {{ font-size: 1.25rem; color: #334155; margin-top: 2px; }}
-    .case-name-line {{ display: flex; align-items: center; gap: 8px; }}
-    .case-name-txt {{ font-size: 1.02rem; font-weight: 800; color: #0F172A; }}
+    .case-row-card:hover {{
+        border-color: {T['accent']};
+        box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+        transform: translateY(-1px);
+    }}
+    .case-row-left {{ display: flex; align-items: center; gap: 14px; min-width: 0; flex: 1; }}
+    .rank-badge {{
+        width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+        display: inline-flex; align-items: center; justify-content: center;
+        font-size: 0.92rem; font-weight: 900; font-variant-numeric: tabular-nums;
+        letter-spacing: -0.02em;
+    }}
+    .rank-1 {{ background: linear-gradient(135deg, #D4AF37 0%, #9E7B23 100%); color: #FFFFFF; box-shadow: 0 3px 10px rgba(184,151,88,0.38); }}
+    .rank-2 {{ background: linear-gradient(135deg, #94A3B8 0%, #64748B 100%); color: #FFFFFF; box-shadow: 0 3px 10px rgba(100,116,139,0.28); }}
+    .rank-3 {{ background: linear-gradient(135deg, #C98A5B 0%, #9A5B2C 100%); color: #FFFFFF; box-shadow: 0 3px 10px rgba(154,91,44,0.28); }}
+    .rank-n {{ background: {T['chip_bg']}; color: {T['spec_title']}; border: 1px solid {T['border']}; }}
+    .case-info-col {{ min-width: 0; flex: 1; }}
+    .case-name-line {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+    .case-name-txt {{ font-size: 1.04rem; font-weight: 800; color: {T['text']}; letter-spacing: 0.01em; }}
     .city-pill {{
-        background: #EFF6FF; color: #2563EB; font-size: 0.72rem; font-weight: 700;
-        padding: 2px 8px; border-radius: 6px;
+        background: #EEF2FF; color: #1E3A8A; font-size: 0.72rem; font-weight: 700;
+        padding: 2px 9px; border-radius: 999px; border: 1px solid #DBEAFE;
     }}
-    .case-dist-line {{ font-size: 0.80rem; color: #64748B; margin-top: 2px; }}
-    .case-cnt-right {{ font-size: 0.96rem; font-weight: 800; color: #1D4ED8; white-space: nowrap; }}
+    .city-pill-tpe {{
+        background: #FEF3C7; color: #92400E; font-size: 0.72rem; font-weight: 700;
+        padding: 2px 9px; border-radius: 999px; border: 1px solid #FDE68A;
+    }}
+    .case-dist-line {{ font-size: 0.80rem; color: {T['muted']}; margin-top: 3px; display: flex; align-items: center; gap: 10px; }}
+    .case-bar-track {{
+        width: 120px; height: 6px; background: #E2E8F0; border-radius: 999px; overflow: hidden; display: inline-block; vertical-align: middle;
+    }}
+    .case-bar-fill {{
+        height: 100%; background: linear-gradient(90deg, #1E3A5F 0%, #B89758 100%); border-radius: 999px;
+    }}
+    .case-metrics-right {{
+        display: flex; align-items: center; gap: 18px; flex-shrink: 0; margin-left: 14px;
+        font-variant-numeric: tabular-nums;
+    }}
+    .case-metric-box {{ text-align: right; min-width: 82px; }}
+    .case-metric-lbl {{ font-size: 0.70rem; color: {T['muted']}; font-weight: 600; letter-spacing: 0.04em; }}
+    .case-metric-price {{ font-size: 1.12rem; font-weight: 800; color: {T['spec_hl']}; line-height: 1.15; }}
+    .case-metric-cnt {{ font-size: 1.12rem; font-weight: 800; color: {T['spec_title']}; line-height: 1.15; }}
+    .case-metric-u {{ font-size: 0.74rem; font-weight: 600; color: {T['muted']}; margin-left: 2px; }}
+    .hero-big-num {{ font-variant-numeric: tabular-nums; }}
 
     .spec-section-title {{
         font-size: 0.98rem; font-weight: 800; color: {T['spec_title']};
@@ -1613,7 +1821,8 @@ def _add_picture_contain(slide, img_path, box_left, box_top, box_w, box_h):
         return False
 
 
-def export_3slide_pptx(
+def append_case_slides_to_prs(
+    prs,
     case_name,
     spec_lines,
     features_text,
@@ -1631,15 +1840,14 @@ def export_3slide_pptx(
     pacing_insights=None,
     fp_info=None,
 ):
+    """將單一建案完整 4 頁（含平面圖則 5 頁）直接繪入共用 Presentation 物件，確保單案／多案匯出圖片與圖表關係零損壞。"""
     if not PPTX_AVAILABLE:
-        return None
+        return 0
 
     FONT_TITLE = "Noto Serif TC"
     FONT_CN = "Microsoft JhengHei"
-    prs = Presentation()
-    prs.slide_width = Inches(13.333)
-    prs.slide_height = Inches(7.5)
     blank = prs.slide_layouts[6]
+    start_slides = len(prs.slides)
 
     def paint_bg(slide, hex_color="FFFFFF"):
         fill = slide.background.fill
@@ -2380,6 +2588,51 @@ def export_3slide_pptx(
             r1.font.size = Pt(8.0)
             r1.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
 
+    return len(prs.slides) - start_slides
+
+
+def export_3slide_pptx(
+    case_name,
+    spec_lines,
+    features_text,
+    perspective_path,
+    floorplan_path,
+    struct_df,
+    period_rows,
+    matrix_df,
+    unit_area_row=None,
+    avg_price_row=None,
+    total_cnt=0,
+    avg_unit=0.0,
+    latest_roc_yr=115,
+    case_df=None,
+    pacing_insights=None,
+    fp_info=None,
+):
+    if not PPTX_AVAILABLE:
+        return None
+    prs = Presentation()
+    prs.slide_width = Inches(13.333)
+    prs.slide_height = Inches(7.5)
+    append_case_slides_to_prs(
+        prs,
+        case_name,
+        spec_lines,
+        features_text,
+        perspective_path,
+        floorplan_path,
+        struct_df,
+        period_rows,
+        matrix_df,
+        unit_area_row=unit_area_row,
+        avg_price_row=avg_price_row,
+        total_cnt=total_cnt,
+        avg_unit=avg_unit,
+        latest_roc_yr=latest_roc_yr,
+        case_df=case_df,
+        pacing_insights=pacing_insights,
+        fp_info=fp_info,
+    )
     buf = io.BytesIO()
     prs.save(buf)
     return buf.getvalue()
@@ -2660,7 +2913,7 @@ def _in_taipei_bounds(lat, lon):
 def _geocode_arcgis_tw(query):
     try:
         resp = requests.get(
-            "[https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates](https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates)",
+            "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates",
             params={
                 "SingleLine": query,
                 "f": "json",
@@ -2681,74 +2934,21 @@ def _geocode_arcgis_tw(query):
     return None
 
 
-def geocode_address(addr, dist, geo_map, fallback_case_name=""):
-    """優先使用 176351 地號／實登門牌定位，並寫入本機 geo_cache.json。"""
+def geocode_address(addr, dist, geo_map, fallback_case_name="", land_no="", force_refresh=False):
+    """四層精準定位：手動釘選 → 國土測繪中心 176351 地號 → 實登門牌（NLSC/ArcGIS/Nominatim）→ 案名保底，並雙向同步 Supabase case_geo_cache。"""
     norm_case = normalize_case_name(fallback_case_name)
-    manual_key = f"MANUAL::{norm_case}".strip()
-    if fallback_case_name and manual_key in geo_map:
-        lat, lon = geo_map[manual_key]
-        if _in_taipei_bounds(lat, lon):
-            return [lat, lon], "manual"
-
-    clean_a = clean_land_no_for_geo(_normalize_addr_for_geo(addr))
-    key = f"GEO_V4::{dist}_{norm_case}_{clean_a}".strip()
-    if key in geo_map:
-        lat, lon = geo_map[key]
-        if _in_taipei_bounds(lat, lon):
-            return [lat, lon], "cache"
-
-    queries = []
-    if clean_a:
-        full_q = clean_a if (dist and str(dist).replace("臺", "台") in clean_a.replace("臺", "台")) else f"{dist}{clean_a}"
-        queries.append(full_q)
-    m_full = re.search(r"([^\s市縣區鄉鎮]+(?:路|街|大道|段)\d*巷?\d*弄?\d*號?)", clean_a)
-    if m_full and "號" in m_full.group(1):
-        q2 = f"{dist}{m_full.group(1)}"
-        if q2 not in queries:
-            queries.append(q2)
-    if fallback_case_name:
-        queries.append(f"{dist}{fallback_case_name}")
-    m_road = re.search(r"([^\s市縣區鄉鎮]{2,6}(?:路|街|大道|段))", clean_a)
-    if m_road:
-        queries.append(f"{dist}{m_road.group(1)}")
-
-    for q in queries:
-        coord = _geocode_arcgis_tw(q)
-        if coord:
-            geo_map[key] = coord
-            save_json_cache(GEO_CACHE_FILE, geo_map)
-            return coord, "arcgis"
-
-    headers = {"User-Agent": "jialin-real-estate-dashboard/4.0"}
-    for q in queries:
-        try:
-            resp = requests.get(
-                "[https://nominatim.openstreetmap.org/search](https://nominatim.openstreetmap.org/search)",
-                params={
-                    "q": q,
-                    "format": "json",
-                    "limit": 1,
-                    "countrycodes": "tw",
-                    "viewbox": "121.25,25.32,122.05,24.65",
-                    "bounded": 1,
-                },
-                headers=headers,
-                timeout=8,
-            )
-            if resp.status_code == 200 and resp.json():
-                hit = resp.json()[0]
-                lat, lon = float(hit["lat"]), float(hit["lon"])
-                if _in_taipei_bounds(lat, lon):
-                    geo_map[key] = [lat, lon]
-                    save_json_cache(GEO_CACHE_FILE, geo_map)
-                    return [lat, lon], "nominatim"
-            time.sleep(0.2)
-        except Exception:
-            continue
-
-    dist_key = str(dist or "").replace("臺", "台").strip()
-    if dist_key in DIST_CENTERS:
-        return DIST_CENTERS[dist_key], "dist_fallback"
+    rec = resolve_case_location(
+        case_key=norm_case or str(addr or ""),
+        district=str(dist or ""),
+        land_no=str(land_no or ""),
+        doorplate=str(addr or ""),
+        geo_cache=geo_map,
+        dist_centers=DIST_CENTERS,
+        on_save=save_cloud_geo_record,
+        force_refresh=force_refresh,
+    )
+    if rec and _geo_in_taipei_bounds(rec.get("lat", 0), rec.get("lon", 0)):
+        return [rec["lat"], rec["lon"]], rec.get("source", "unknown")
     return None, "miss"
 
 
@@ -3230,7 +3430,7 @@ def fetch_real_estate_news(query, max_items=15):
     if not query or not str(query).strip():
         return []
     url = (
-        f"[https://news.google.com/rss/search?q=](https://news.google.com/rss/search?q=){urllib.parse.quote(str(query).strip())}"
+        f"https://news.google.com/rss/search?q={urllib.parse.quote(str(query).strip())}"
         "&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
     )
     try:
@@ -3637,7 +3837,7 @@ def discover_moi_previous_urls(session):
                 raw_href, ymd = m.group(1), m.group(2)
                 if "xml" in raw_href.lower():
                     continue
-                full_url = urllib.parse.urljoin("[https://plvr.land.moi.gov.tw/](https://plvr.land.moi.gov.tw/)", html.unescape(raw_href))
+                full_url = urllib.parse.urljoin("https://plvr.land.moi.gov.tw/", html.unescape(raw_href))
                 if ymd not in seen:
                     seen.add(ymd)
                     found.append((f"前期-{ymd}", full_url))
@@ -4085,6 +4285,10 @@ def run_full_sync(current_roc):
             st.session_state["ntpc_build_lic_df"] = nb_build
             st.session_state["ntpc_use_lic_df"] = nb_use
             st.success(f"新北使照存根＋分區快取累積：共 {len(ntpc_df)} 筆（建照 {len(nb_build)} / 使照 {len(nb_use)}）")
+            ok_nl, _, msg_nl = sync_licenses_df_to_supabase(ntpc_df, "新北市")
+            if ok_nl:
+                load_supabase_licenses_df.clear()
+                st.caption(f"☁️ {msg_nl}")
         else:
             st.warning("新北使照 API 暫無回傳資料，保留既有快取。")
 
@@ -4095,14 +4299,19 @@ def run_full_sync(current_roc):
             st.session_state["tpe_build_lic_df"] = tb_build
             st.session_state["tpe_use_lic_df"] = tb_use
             st.success(f"台北使照/建照快取累積：共 {len(tpe_df)} 筆（建照 {len(tb_build)} / 使照 {len(tb_use)}）")
+            ok_tl, _, msg_tl = sync_licenses_df_to_supabase(tpe_df, "台北市")
+            if ok_tl:
+                load_supabase_licenses_df.clear()
+                st.caption(f"☁️ {msg_tl}")
         else:
             st.caption("※ 台北使照/建照 XML 目前無回傳（沿用既有快取／Supabase）。")
 
         _macro_fetch_rss.clear()
         macro_updated = _macro_refresh_all(_macro_load_cache())
+        _macro_save_cache(macro_updated)
         st.session_state["last_macro_status"] = macro_updated.get("status", {})
         ok_cnt = sum(1 for v in macro_updated.get("status", {}).values() if v)
-        st.success(f"✅ 總體與房市指標同步完成（{ok_cnt}/{len(MACRO_PAGES)} 項已更新）")
+        st.success(f"✅ 總體與房市指標同步完成並已上雲（{ok_cnt}/{len(MACRO_PAGES)} 項已更新）")
 
 for key, path in [
     ("live_df", CACHE_FILE),
@@ -4121,6 +4330,13 @@ if not isinstance(st.session_state.get("presale_backup_df"), pd.DataFrame) or st
     sb_176351_df = load_supabase_176351_df()
     if not sb_176351_df.empty:
         st.session_state["presale_backup_df"] = sb_176351_df
+
+# 若本機新北／台北使照快取為空，自動從 Supabase licenses_cache 拉回
+for _sk_lic, _city_lic in [("ntpc_lic_df", "新北市"), ("tpe_lic_df", "台北市")]:
+    if not isinstance(st.session_state.get(_sk_lic), pd.DataFrame) or st.session_state[_sk_lic].empty:
+        _sb_lic_df = load_supabase_licenses_df(_city_lic)
+        if not _sb_lic_df.empty:
+            st.session_state[_sk_lic] = _sb_lic_df
 
 for base_key, b_key, u_key in [
     ("ntpc_lic_df", "ntpc_build_lic_df", "ntpc_use_lic_df"),
@@ -4210,15 +4426,37 @@ with st.sidebar:
         ok2 = sb_upsert_rows("license_map", [{"case_key": k, "license_no": v} for k, v in lic_map.items()], "case_key") if lic_map else True
         ok3 = sb_upsert_rows("manual_license_meta", [{"case_key": k, "payload": v} for k, v in manual_lic_meta.items()], "case_key") if manual_lic_meta else True
         ok4 = sb_upsert_rows("case_media_meta", [{"case_key": k, "payload": v} for k, v in media_meta.items()], "case_key") if media_meta else True
-        if ok1 and ok2 and ok3 and ok4:
-            st.success("已同步至 Supabase！")
+        ok5 = True
+        if isinstance(st.session_state.get("ntpc_lic_df"), pd.DataFrame) and not st.session_state["ntpc_lic_df"].empty:
+            ok5, _, _ = sync_licenses_df_to_supabase(st.session_state["ntpc_lic_df"], "新北市")
+        ok6 = True
+        if isinstance(st.session_state.get("tpe_lic_df"), pd.DataFrame) and not st.session_state["tpe_lic_df"].empty:
+            ok6, _, _ = sync_licenses_df_to_supabase(st.session_state["tpe_lic_df"], "台北市")
+        _m_now = _macro_load_cache()
+        if _m_now:
+            _macro_save_cache(_m_now)
+        if ok1 and ok2 and ok3 and ok4 and ok5 and ok6:
+            st.success("已全數同步至 Supabase（規格／執照／媒體／總經）！")
         else:
             st.warning("部分資料表未同步，請確認 SQL 建表與 RLS 權限。")
+
+    with st.expander("☁️ Supabase 全資料源整合盤點", expanded=False):
+        _geo_cloud_n = len(load_cloud_geo_cache())
+        st.markdown(
+            f"- **實價登錄** → `lvr_transactions`（{len(st.session_state.get('live_df', pd.DataFrame())):,} 筆）✅\n"
+            f"- **176351 預售備查** → `presale_backup_176351` & `projects`（{len(st.session_state.get('presale_backup_df', pd.DataFrame())):,} 筆）✅\n"
+            f"- **雙北建/使照** → `licenses_cache`（新北 {len(st.session_state.get('ntpc_lic_df', pd.DataFrame())):,} / 台北 {len(st.session_state.get('tpe_lic_df', pd.DataFrame())):,}）✅\n"
+            f"- **精準地號座標** → `case_geo_cache`（已緩存 {_geo_cloud_n} 案）✅\n"
+            f"- **媒體/3D 模型** → `case_media_meta` + Storage `case-media` ✅\n"
+            f"- **總經指標** → `macro_indicators_cache` ✅\n"
+            f"- **銷售電子表板** → `sales_boards` ✅"
+        )
 
     if st.button("🧹 清除舊地圖座標快取", use_container_width=True):
         if os.path.exists(GEO_CACHE_FILE):
             os.remove(GEO_CACHE_FILE)
-        st.success("已清除！下次載入將以地號／門牌定位重抓。")
+        load_cloud_geo_cache.clear()
+        st.success("已清除本機座標快取並重新載入雲端精準定位！")
 
     with st.expander("📤 手動更新實登", expanded=False):
         manual_lvr_file = st.file_uploader(
@@ -4322,8 +4560,28 @@ df["季別"] = df["交易年月"].apply(
 with st.sidebar:
     st.divider()
     st.markdown("### 區域與時間篩選")
+    _ALL_TPE_OPT = "🏙️ 台北市（全區）"
+    _ALL_NTPC_OPT = "🌆 新北市（全區）"
     all_dists = sorted(df["行政區"].dropna().unique().tolist())
-    selected_dists = st.multiselect("行政區（雙北）", all_dists, placeholder="全部雙北行政區")
+    tpe_dists = [d for d in all_dists if ("台北" in str(d) or "臺北" in str(d))]
+    ntpc_dists = [d for d in all_dists if "新北" in str(d)]
+    dist_options = []
+    if tpe_dists:
+        dist_options.append(_ALL_TPE_OPT)
+    if ntpc_dists:
+        dist_options.append(_ALL_NTPC_OPT)
+    dist_options.extend(all_dists)
+
+    selected_dist_raw = st.multiselect("行政區（雙北）", dist_options, placeholder="全部雙北行政區")
+    selected_dists = []
+    for _item in selected_dist_raw:
+        if _item == _ALL_TPE_OPT:
+            selected_dists.extend(tpe_dists)
+        elif _item == _ALL_NTPC_OPT:
+            selected_dists.extend(ntpc_dists)
+        else:
+            selected_dists.append(_item)
+    selected_dists = list(dict.fromkeys(selected_dists))
     if selected_dists:
         df = df[df["行政區"].isin(selected_dists)]
     years = sorted([y for y in df["民國年"].dropna().unique().tolist() if y != "其他"])
@@ -4372,7 +4630,7 @@ with h_mid:
     )
     selected_case = label_to_case.get(selected_opt_label, default_area_opt)
 with h_right:
-    dist_badge = "、".join(selected_dists) if selected_dists else "台北市 / 新北市"
+    dist_badge = "、".join(selected_dist_raw) if selected_dist_raw else "台北市 / 新北市"
     st.markdown(
         f'<div style="text-align:right; padding-top:4px;"><span class="hero-tag">{deal_mode}｜{dist_badge}</span></div>',
         unsafe_allow_html=True,
@@ -4405,7 +4663,7 @@ park_df = case_df[case_df["車位價(萬)"] > 0]["車位價(萬)"] if n_filtered
 park_avg = park_df.mean() if len(park_df) > 0 else 0
 park_chip = f"{park_avg:.0f}" if len(park_df) > 0 else "-"
 
-dist_label = "、".join(selected_dists) if selected_dists else "雙北全區"
+dist_label = "、".join(selected_dist_raw) if selected_dist_raw else "雙北全區"
 display_title = f"{dist_label}｜{deal_mode}全區總覽" if is_area_view else selected_case
 district = dist_label if is_area_view else (case_all["行政區"].iloc[0] if len(case_all) > 0 else "")
 
@@ -4642,8 +4900,9 @@ if not is_area_view and n_filtered > 0:
         grid[u] = col_vals
     matrix_export_df = pd.DataFrame(grid, index=[f"{f}F" for f in range(max_f_val, 0, -1)])
 
-tab1, tab_matrix, tab2, tab3, tab_macro = st.tabs([
+tab1, tab_board, tab_matrix, tab2, tab3, tab_macro = st.tabs([
     "戰情總覽",
+    "🖼️ 銷售電子表板",
     "銷控表與銷售分析",
     "交易明細",
     "新聞動態",
@@ -4759,53 +5018,239 @@ with tab1:
             st.plotly_chart(fig, use_container_width=True)
 
     if is_area_view:
+        # === 首頁互動式 2D → 3D 雙北建案大地圖（樓高由基本資料匯入） ===
         with st.container(border=True):
-            st.markdown(f"#### 📋 {deal_mode}建案列表（前 10 名・點「查看」切換個案）")
-            list_sort = st.radio(
-                "排序方式",
-                ["成交筆數", "成交單價"],
-                horizontal=True,
-                label_visibility="collapsed",
-                key=f"list_sort_{deal_mode}",
-            )
+            map_hdr_l, map_hdr_m, map_hdr_r = st.columns([2.5, 1.0, 1.2])
+            with map_hdr_l:
+                st.markdown(
+                    f"<div style='font-size:1.12rem;font-weight:800;color:{T['spec_title']};'>"
+                    f"🗺️ {dist_label}｜2D → 3D 建案實價量體大地圖</div>"
+                    f"<div style='font-size:0.80rem;color:{T['muted']};'>"
+                    f"預設 2D 總覽，滾輪放大或點選任一建案自動傾斜變 3D 大樓（樓高依基本資料地上樓層 × 3.4m 匯入）</div>",
+                    unsafe_allow_html=True,
+                )
+            with map_hdr_m:
+                map_limit = st.selectbox(
+                    "地圖顯示案數",
+                    [30, 60, 100, 200],
+                    index=1,
+                    label_visibility="collapsed",
+                    key=f"map3d_limit_{deal_mode}",
+                    format_func=lambda x: f"顯示前 {x} 案",
+                )
+            with map_hdr_r:
+                btn_batch_geo = st.button(
+                    "📍 補齊本頁精準地號座標",
+                    key=f"btn_batch_geo_{deal_mode}",
+                    use_container_width=True,
+                    help="透過國土測繪中心 176351 地號 + 實登門牌自動補齊未定位建案並寫入 Supabase",
+                )
+
+            cloud_geo_map = dict(load_cloud_geo_cache())
+            map_top_df = case_stats_df.head(int(map_limit)).copy()
+
+            _first_addr_map = df.groupby("建案名稱")["門牌"].first().to_dict() if "門牌" in df.columns else {}
+            _tf_col = "總樓層" if "總樓層" in df.columns else ("total_floors" if "total_floors" in df.columns else None)
+            _tf_map = df.groupby("建案名稱")[_tf_col].apply(list).to_dict() if _tf_col else {}
+            _fl_map = df.groupby("建案名稱")["樓層"].apply(list).to_dict() if "樓層" in df.columns else {}
+
+            if btn_batch_geo:
+                _todo_rows = []
+                for _, _mr in map_top_df.iterrows():
+                    _cn = str(_mr["建案名稱"])
+                    _ex = cloud_geo_map.get(_cn)
+                    _is_good = isinstance(_ex, dict) and _ex.get("source") in (
+                        "manual", "nlsc_landno", "nlsc_doorplate", "arcgis", "nominatim", "nlsc_road"
+                    )
+                    if not _is_good:
+                        _todo_rows.append((_cn, str(_mr["行政區"] or "")))
+                if not _todo_rows:
+                    st.success("本頁所有建案皆已完成精準地號／門牌定位！")
+                else:
+                    _batch = _todo_rows[:25]
+                    _prog = st.progress(0.0, text=f"正在透過國土測繪中心 176351 地號與實登門牌定位（共 {len(_batch)} 案）...")
+                    _hit_cnt = 0
+                    for _bi, (_cn, _cdist) in enumerate(_batch, start=1):
+                        _bs = lookup_176351_spec(presale_backup_df, _cn, _cdist)
+                        _sb_p = sb_projects_map.get(_cn, {})
+                        _ov_c = spec_overrides.get(_cn, {})
+                        _land_s = _ov_c.get("地號") or _bs.get("地號") or _sb_p.get("land_no") or ""
+                        _door_s = _ov_c.get("基地位置") or _first_addr_map.get(_cn, "") or _bs.get("基地位置") or ""
+                        _rec = resolve_case_location(
+                            case_key=_cn,
+                            district=_cdist,
+                            land_no=str(_land_s),
+                            doorplate=str(_door_s),
+                            geo_cache=cloud_geo_map,
+                            dist_centers=DIST_CENTERS,
+                            on_save=save_cloud_geo_record,
+                            force_refresh=True,
+                        )
+                        if _rec.get("source") not in ("dist_fallback", "miss"):
+                            _hit_cnt += 1
+                        _prog.progress(_bi / len(_batch), text=f"已定位 {_bi}/{len(_batch)}：{_cn}（{_rec.get('source')}）")
+                    _prog.empty()
+                    st.success(f"本批完成精準定位 {_hit_cnt}/{len(_batch)} 案並已同步至 Supabase `case_geo_cache`！")
+                    st.rerun()
+
+            import math as _math
+            map_cases_payload = []
+            exact_geo_cnt = 0
+            for _, mr in map_top_df.iterrows():
+                cn = str(mr["建案名稱"])
+                cdist = str(mr["行政區"] or "")
+                bs = lookup_176351_spec(presale_backup_df, cn, cdist)
+                sb_p = sb_projects_map.get(cn, {})
+                ov_c = spec_overrides.get(cn, {})
+                land_s = str(ov_c.get("地號") or bs.get("地號") or sb_p.get("land_no") or "")
+                door_s = str(ov_c.get("基地位置") or _first_addr_map.get(cn, "") or bs.get("基地位置") or "")
+
+                cached_rec = cloud_geo_map.get(cn)
+                if isinstance(cached_rec, dict) and _geo_in_taipei_bounds(cached_rec.get("lat", 0), cached_rec.get("lon", 0)):
+                    rec = cached_rec
+                elif len(map_cases_payload) < 8:
+                    rec = resolve_case_location(
+                        case_key=cn,
+                        district=cdist,
+                        land_no=land_s,
+                        doorplate=door_s,
+                        geo_cache=cloud_geo_map,
+                        dist_centers=DIST_CENTERS,
+                        on_save=save_cloud_geo_record,
+                    )
+                else:
+                    dk = cdist.replace("臺", "台").strip()
+                    dc = DIST_CENTERS.get(dk, [25.033964, 121.564468])
+                    _ang = len(map_cases_payload) * 2.39996
+                    _rad = 0.0012 + (len(map_cases_payload) % 7) * 0.00055
+                    rec = {
+                        "lat": dc[0] + _math.sin(_ang) * _rad,
+                        "lon": dc[1] + _math.cos(_ang) * _rad,
+                        "bbox": None,
+                        "source": "dist_fallback",
+                        "query_text": dk,
+                    }
+
+                if rec.get("source") in ("manual", "nlsc_landno", "nlsc_doorplate", "arcgis", "nominatim", "nlsc_road"):
+                    exact_geo_cnt += 1
+
+                floors_num = extract_building_floors(
+                    ov_floor_text=ov_c.get("樓層規劃", ""),
+                    backup_floor_text=bs.get("樓層規劃", ""),
+                    sb_project_floors=sb_p.get("floors", ""),
+                    sb_project_units=sb_p.get("total_units", ""),
+                    lvr_total_floors_series=pd.Series(_tf_map.get(cn, [])) if cn in _tf_map else None,
+                    lvr_floor_series=pd.Series(_fl_map.get(cn, [])) if cn in _fl_map else None,
+                )
+                map_cases_payload.append({
+                    "name": cn,
+                    "district": cdist,
+                    "lat": rec["lat"],
+                    "lon": rec["lon"],
+                    "bbox": rec.get("bbox"),
+                    "floors": floors_num,
+                    "avg_unit": float(mr.get("平均單價", 0) or 0),
+                    "cnt": int(mr["筆數"]),
+                    "source": rec.get("source", "dist_fallback"),
+                    "query_text": rec.get("query_text", ""),
+                    "viewer_url": viewer_url_for_case(cn),
+                    "land_no": land_s,
+                    "doorplate": door_s,
+                })
+
+            if map_cases_payload:
+                _exact_pts = [c for c in map_cases_payload if c["source"] != "dist_fallback"]
+                _ref_pts = _exact_pts if _exact_pts else map_cases_payload
+                _avg_lat = sum(c["lat"] for c in _ref_pts) / len(_ref_pts)
+                _avg_lon = sum(c["lon"] for c in _ref_pts) / len(_ref_pts)
+                _init_z = 12.6 if (selected_dists and len(selected_dists) <= 3) else 11.3
+                map_html = build_maplibre_3d_html(
+                    map_cases_payload,
+                    center=[_avg_lat, _avg_lon],
+                    initial_zoom=_init_z,
+                    initial_3d=False,
+                    height_px=520,
+                    single_case_mode=False,
+                )
+                st_components.html(map_html, height=530)
+                st.caption(
+                    f"已建置 {len(map_cases_payload)} 棟 3D 建築量體（精準地號／門牌定位：{exact_geo_cnt} 案；"
+                    f"點擊右上「📍 補齊本頁精準地號座標」可批次補齊剩餘案子並永久存入 Supabase）。"
+                )
+
+        with st.container(border=True):
+            rk_h1, rk_h2 = st.columns([2.8, 1.2])
+            with rk_h1:
+                st.markdown(
+                    f"<div style='font-size:1.12rem;font-weight:800;color:{T['spec_title']};'>"
+                    f"🏆 {deal_mode}熱銷建案排行榜（Top 10）</div>"
+                    f"<div style='font-size:0.80rem;color:{T['muted']};'>依所選區域與時間即時統計・點擊右側「查看」進入個案深度分析</div>",
+                    unsafe_allow_html=True,
+                )
+            with rk_h2:
+                list_sort = st.radio(
+                    "排序方式",
+                    ["成交筆數", "成交單價"],
+                    horizontal=True,
+                    label_visibility="collapsed",
+                    key=f"list_sort_{deal_mode}",
+                )
 
             list_df = case_stats_df.sort_values(
                 ["平均單價", "建案名稱"] if list_sort == "成交單價" else ["筆數", "建案名稱"],
                 ascending=[False, True],
             ).head(10)
+            max_metric_val = (
+                max(float(list_df["平均單價"].max()), 1.0)
+                if list_sort == "成交單價" and not list_df.empty
+                else max(int(list_df["筆數"].max()), 1) if not list_df.empty else 1
+            )
             for rank_idx, (_, cr) in enumerate(list_df.iterrows(), start=1):
                 cn = str(cr["建案名稱"])
                 raw_d = str(cr["行政區"] or "")
                 city_short = "新北" if "新北" in raw_d else ("台北" if ("台北" in raw_d or "臺北" in raw_d) else "")
+                pill_cls = "city-pill-tpe" if city_short == "台北" else "city-pill"
                 dist_short = re.sub(r"^(台北市|臺北市|新北市)", "", raw_d).strip()
                 cnt = int(cr["筆數"])
                 avg_u_c = float(cr.get("平均單價", 0) or 0)
+                bar_pct = int(
+                    min(100, max(10, ((avg_u_c if list_sort == "成交單價" else cnt) / max_metric_val) * 100))
+                )
+                badge_cls = f"rank-{rank_idx}" if rank_idx <= 3 else "rank-n"
                 opt_target = case_label_map.get(cn, default_area_opt)
-                col_card, col_act = st.columns([6.0, 1.1])
+                col_card, col_act = st.columns([6.2, 0.95], vertical_alignment="center")
                 with col_card:
                     st.markdown(
                         f'<div class="case-row-card">'
                         f'<div class="case-row-left">'
-                        f'<span class="case-cnt-right" style="min-width:28px;text-align:center;">#{rank_idx}</span>'
-                        f'<span class="case-icon">🏢</span>'
-                        f'<div>'
-                        f'<div class="case-name-line"><span class="case-name-txt">{html.escape(cn)}</span><span class="city-pill">{city_short}</span></div>'
-                        f'<div class="case-dist-line">📍 {html.escape(dist_short)} · 成交單價 {avg_u_c:.1f} 萬/坪</div>'
+                        f'<span class="rank-badge {badge_cls}">{rank_idx:02d}</span>'
+                        f'<div class="case-info-col">'
+                        f'<div class="case-name-line">'
+                        f'<span class="case-name-txt">{html.escape(cn)}</span>'
+                        f'<span class="{pill_cls}">{city_short} · {html.escape(dist_short)}</span>'
+                        f'</div>'
+                        f'<div class="case-dist-line">'
+                        f'<span class="case-bar-track"><span class="case-bar-fill" style="width:{bar_pct}%;"></span></span>'
+                        f'<span>{"單價領先比例" if list_sort == "成交單價" else "成交熱度比例"} {bar_pct}%</span>'
+                        f'</div>'
                         f'</div></div>'
-                        f'<div class="case-cnt-right">{cnt:,} 筆</div>'
+                        f'<div class="case-metrics-right">'
+                        f'<div class="case-metric-box"><div class="case-metric-lbl">成交均價</div>'
+                        f'<div class="case-metric-price">{avg_u_c:.1f}<span class="case-metric-u">萬/坪</span></div></div>'
+                        f'<div class="case-metric-box"><div class="case-metric-lbl">實登筆數</div>'
+                        f'<div class="case-metric-cnt">{cnt:,}<span class="case-metric-u">筆</span></div></div>'
+                        f'</div>'
                         f'</div>',
                         unsafe_allow_html=True,
                     )
                 with col_act:
                     st.button(
-                        "查看",
+                        "查看 →",
                         key=f"jump_{deal_mode}_{cn}",
                         on_click=_jump_to_case,
                         args=(opt_target,),
                         use_container_width=True,
                     )
-
-        # 雙北分佈地圖已暫時移除，後續再行接回
 
             with st.expander("📑 多案基本資料＋選配總體指標一鍵匯出 PPT", expanded=True):
                 multi_candidates = sorted(df["建案名稱"].dropna().unique().tolist())
@@ -4829,6 +5274,42 @@ with tab1:
                         blank_out = prs_out.slide_layouts[6]
                         macro_cache = _macro_load_cache()
                         entries = []
+
+                        # === 精裝封面頁 ===
+                        s_cov = prs_out.slides.add_slide(blank_out)
+                        s_cov.background.fill.solid()
+                        s_cov.background.fill.fore_color.rgb = RGBColor(0x0F, 0x17, 0x2A)
+                        _add_rect_bar(s_cov, Inches(0.0), Inches(0.0), Inches(0.28), Inches(7.5), "B89758")
+                        _add_rect_bar(s_cov, Inches(0.95), Inches(2.22), Inches(1.4), Inches(0.06), "B89758")
+                        tb_k = s_cov.shapes.add_textbox(Inches(0.95), Inches(1.55), Inches(11.2), Inches(0.5))
+                        rk_c = tb_k.text_frame.paragraphs[0].add_run()
+                        rk_c.text = "EXECUTIVE PROPERTY INTELLIGENCE REPORT"
+                        rk_c.font.name, rk_c.font.size, rk_c.font.bold = "Microsoft JhengHei", Pt(12), True
+                        rk_c.font.color.rgb = RGBColor(0xD4, 0xAF, 0x37)
+
+                        tb_t = s_cov.shapes.add_textbox(Inches(0.95), Inches(2.45), Inches(11.4), Inches(1.3))
+                        tb_t.text_frame.word_wrap = True
+                        rt_c = tb_t.text_frame.paragraphs[0].add_run()
+                        rt_c.text = f"雙北{deal_mode}競品深度分析與總體指標簡報"
+                        rt_c.font.name, rt_c.font.size, rt_c.font.bold = "Noto Serif TC", Pt(36), True
+                        rt_c.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+
+                        tb_sub = s_cov.shapes.add_textbox(Inches(0.95), Inches(3.85), Inches(11.2), Inches(1.6))
+                        tb_sub.text_frame.word_wrap = True
+                        rs_c = tb_sub.text_frame.paragraphs[0].add_run()
+                        rs_c.text = (
+                            f"涵蓋建案（{len(multi_selected)} 案，每案完整 4 頁深度報告）："
+                            + "、".join(multi_selected)
+                            + (f"\n總體與房市指標：{len(selected_macros_pptx)} 項趨勢專頁" if selected_macros_pptx else "")
+                        )
+                        rs_c.font.name, rs_c.font.size = "Microsoft JhengHei", Pt(13)
+                        rs_c.font.color.rgb = RGBColor(0xCB, 0xD5, 0xE1)
+
+                        tb_ft = s_cov.shapes.add_textbox(Inches(0.95), Inches(6.55), Inches(11.2), Inches(0.45))
+                        rf_c = tb_ft.text_frame.paragraphs[0].add_run()
+                        rf_c.text = f"產出日期：{now_tw().strftime('%Y-%m-%d %H:%M')}（台灣時間）  ｜  資料來源：內政部實價登錄 & 176351 預售屋備查"
+                        rf_c.font.name, rf_c.font.size = "Microsoft JhengHei", Pt(10)
+                        rf_c.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
 
                         for cn in multi_selected:
                             sub = df[df["建案名稱"] == cn].copy()
@@ -4904,18 +5385,14 @@ with tab1:
                             m_ref = media_meta.get(cn) or {}
                             p_path = _ensure_local_media_file(m_ref.get("perspective", ""), cn, "perspective")
                             f_path = _ensure_local_media_file(m_ref.get("floorplan", ""), cn, "floorplan")
-                            single_bytes = export_3slide_pptx(
+                            # 直接共用 prs_out 繪製每案完整 4 頁（含平面圖 5 頁），避免跨 Presentation 複製 XML 導致破圖或只剩一頁
+                            append_case_slides_to_prs(
+                                prs_out,
                                 cn, s_specs_lines, ov_c.get("個案特色", ""), p_path, f_path,
                                 s_struct, s_periods, s_mat, unit_area_row=s_area_row, avg_price_row=s_price_row,
                                 total_cnt=len(sub), avg_unit=s_avg_u, latest_roc_yr=s_roc,
                                 case_df=sub, pacing_insights=s_insights, fp_info=s_fp,
                             )
-                            if single_bytes:
-                                sub_prs = Presentation(io.BytesIO(single_bytes))
-                                for sl in sub_prs.slides:
-                                    ns = prs_out.slides.add_slide(blank_out)
-                                    for sh in sl.shapes:
-                                        ns.shapes._spTree.append(sh._element)
                             entries.append({
                                 "name": cn,
                                 "dist": sub_dist,
@@ -4933,16 +5410,61 @@ with tab1:
                             sm.background.fill.solid()
                             sm.background.fill.fore_color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
                             _add_rect_bar(sm, Inches(0.50), Inches(0.24), Inches(0.06), Inches(0.46), "B89758")
-                            rt = sm.shapes.add_textbox(Inches(0.68), Inches(0.18), Inches(12.1), Inches(0.56)).text_frame.paragraphs[0].add_run()
+                            tb_mt = sm.shapes.add_textbox(Inches(0.68), Inches(0.18), Inches(9.2), Inches(0.56))
+                            tb_mt.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+                            rt = tb_mt.text_frame.paragraphs[0].add_run()
                             rt.text, rt.font.name, rt.font.size, rt.font.bold = name, "Noto Serif TC", Pt(24), True
                             rt.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
+
+                            tb_ms = sm.shapes.add_textbox(Inches(9.9), Inches(0.18), Inches(2.93), Inches(0.56))
+                            tb_ms.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+                            p_ms = tb_ms.text_frame.paragraphs[0]
+                            p_ms.alignment = PP_ALIGN.RIGHT
+                            r_ms = p_ms.add_run()
+                            r_ms.text = "MACRO INDICATOR"
+                            r_ms.font.name, r_ms.font.size, r_ms.font.bold = "Microsoft JhengHei", Pt(10.5), True
+                            r_ms.font.color.rgb = RGBColor(0xB8, 0x97, 0x58)
+                            _add_rect_bar(sm, Inches(0.50), Inches(0.78), Inches(12.33), Inches(0.015), "E2E8F0")
+
                             rows_m = s_map.get(name) or MACRO_DEFAULT_SERIES.get(name) or []
                             src_m, stance_m, impact_m = MACRO_META.get(name, ("-", "中性", ""))
-                            _add_rect_bar(sm, Inches(0.50), Inches(0.84), Inches(12.33), Inches(0.62), "F8FAFC", line_hex="E2E8F0")
-                            ri_txt = sm.shapes.add_textbox(Inches(0.68), Inches(0.88), Inches(12.0), Inches(0.54)).text_frame.paragraphs[0].add_run()
-                            ri_txt.text = f"來源：{src_m}  |  研判：{stance_m}  |  關聯：{impact_m}"
+                            _latest_v_txt = "-"
+                            _delta_txt = ""
+                            if rows_m:
+                                _df_tmp = pd.DataFrame(rows_m)
+                                _nums = pd.to_numeric(_df_tmp["數值"], errors="coerce").dropna().tolist()
+                                _unit_m = str(_df_tmp["單位"].iloc[-1]) if "單位" in _df_tmp.columns and len(_df_tmp) else ""
+                                _per_m = str(_df_tmp["期間"].iloc[-1]) if "期間" in _df_tmp.columns and len(_df_tmp) else ""
+                                if _nums:
+                                    _latest_v_txt = f"{_nums[-1]:.2f}{_unit_m}（{_per_m}）"
+                                    if len(_nums) >= 2:
+                                        _diff = _nums[-1] - _nums[-2]
+                                        _delta_txt = f"較前期 {_diff:+.2f}"
+
+                            _add_rect_bar(sm, Inches(0.50), Inches(0.92), Inches(3.25), Inches(0.76), "1E3A5F")
+                            tb_kpi = sm.shapes.add_textbox(Inches(0.66), Inches(0.98), Inches(2.95), Inches(0.64))
+                            tb_kpi.text_frame.word_wrap = True
+                            p_k1 = tb_kpi.text_frame.paragraphs[0]
+                            rk1 = p_k1.add_run()
+                            rk1.text = f"最新數據  {_delta_txt}"
+                            rk1.font.name, rk1.font.size = "Microsoft JhengHei", Pt(9.0)
+                            rk1.font.color.rgb = RGBColor(0xD4, 0xAF, 0x37)
+                            p_k2 = tb_kpi.text_frame.add_paragraph()
+                            rk2 = p_k2.add_run()
+                            rk2.text = _latest_v_txt
+                            rk2.font.name, rk2.font.size, rk2.font.bold = "Microsoft JhengHei", Pt(14.0), True
+                            rk2.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+
+                            _add_rect_bar(sm, Inches(3.90), Inches(0.92), Inches(8.93), Inches(0.76), "F8FAFC", line_hex="E2E8F0")
+                            _add_rect_bar(sm, Inches(3.90), Inches(0.92), Inches(0.06), Inches(0.76), "B89758")
+                            tb_ri = sm.shapes.add_textbox(Inches(4.08), Inches(0.97), Inches(8.62), Inches(0.66))
+                            tb_ri.text_frame.word_wrap = True
+                            tb_ri.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+                            ri_txt = tb_ri.text_frame.paragraphs[0].add_run()
+                            ri_txt.text = f"市場研判：{stance_m}  ｜  來源：{src_m}\n房市關聯：{impact_m}"
                             ri_txt.font.name, ri_txt.font.size = "Microsoft JhengHei", Pt(10.0)
-                            ri_txt.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
+                            ri_txt.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
+
                             if rows_m:
                                 df_p = pd.DataFrame(rows_m)
                                 cdata = CategoryChartData()
@@ -4950,13 +5472,24 @@ with tab1:
                                 cdata.add_series(name, pd.to_numeric(df_p["數值"], errors="coerce").fillna(0).tolist())
                                 ch = sm.shapes.add_chart(
                                     XL_CHART_TYPE.LINE_MARKERS,
-                                    Inches(0.50), Inches(1.62), Inches(12.33), Inches(5.36), cdata,
+                                    Inches(0.50), Inches(1.86), Inches(12.33), Inches(5.12), cdata,
                                 ).chart
                                 ch.has_legend = False
-                                ch.series[0].has_data_labels = True
-                                ch.series[0].data_labels.position = XL_LABEL_POSITION.TOP
-                                ch.series[0].data_labels.font.size = Pt(10.0)
-                                ch.series[0].data_labels.font.bold = True
+                                ser = ch.series[0]
+                                ser.format.line.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
+                                ser.format.line.width = Pt(2.6)
+                                ser.has_data_labels = True
+                                ser.data_labels.position = XL_LABEL_POSITION.TOP
+                                ser.data_labels.font.name = "Microsoft JhengHei"
+                                ser.data_labels.font.size = Pt(10.0)
+                                ser.data_labels.font.bold = True
+                                ser.data_labels.font.color.rgb = RGBColor(0xB4, 0x53, 0x09)
+                                try:
+                                    ch.category_axis.tick_labels.font.size = Pt(9.5)
+                                    ch.value_axis.tick_labels.font.size = Pt(9.5)
+                                    ch.value_axis.major_gridlines.format.line.color.rgb = RGBColor(0xE2, 0xE8, 0xF0)
+                                except Exception:
+                                    pass
 
                         # 倒數第 2 頁：每月去化總表（不含生活圈、含合計與均去化）
                         s_mo = prs_out.slides.add_slide(blank_out)
@@ -5242,37 +5775,137 @@ with tab1:
                     st.caption("尚未上傳此案專屬外觀透視圖或平面圖，可於左側展開區上傳並同步至雲端。")
 
                 st.markdown('<div class="spec-section-title">➢ 基地位置小地圖</div>', unsafe_allow_html=True)
-                geo_map_case = load_json_cache(GEO_CACHE_FILE)
-                land_clean_case = clean_land_no_for_geo(backup_spec.get("地號") or ov.get("地號") or "")
-                geo_target_case = f"{district} {land_clean_case}".strip() if land_clean_case else base_loc_val
-                case_coord, case_geo_src = geocode_address(
-                    geo_target_case, district, geo_map_case, fallback_case_name=norm_selected_case
+                geo_map_case = dict(load_cloud_geo_cache())
+                sb_proj_case = sb_projects_map.get(norm_selected_case, {})
+                raw_land_case = str(ov.get("地號") or backup_spec.get("地號") or sb_proj_case.get("land_no") or "").strip()
+                raw_door_case = str(
+                    ov.get("基地位置")
+                    or (case_df["門牌"].iloc[0] if ("門牌" in case_df.columns and not case_df.empty) else "")
+                    or base_loc_val
+                ).strip()
+                force_regeo = st.session_state.pop(f"force_regeo_{norm_selected_case}", False)
+                case_geo_rec = resolve_case_location(
+                    case_key=norm_selected_case,
+                    district=district,
+                    land_no=raw_land_case,
+                    doorplate=raw_door_case,
+                    geo_cache=geo_map_case,
+                    dist_centers=DIST_CENTERS,
+                    on_save=save_cloud_geo_record,
+                    force_refresh=force_regeo,
+                )
+                case_coord = [case_geo_rec["lat"], case_geo_rec["lon"]] if case_geo_rec else None
+                case_geo_src = case_geo_rec.get("source", "miss") if case_geo_rec else "miss"
+                case_floors_num = extract_building_floors(
+                    ov_floor_text=ov.get("樓層規劃", ""),
+                    backup_floor_text=backup_spec.get("樓層規劃", ""),
+                    sb_project_floors=sb_proj_case.get("floors", ""),
+                    sb_project_units=sb_proj_case.get("total_units", ""),
+                    lvr_total_floors_series=case_df["總樓層"] if "總樓層" in case_df.columns else None,
+                    lvr_floor_series=case_df["樓層"] if "樓層" in case_df.columns else None,
                 )
                 if case_coord:
-                    m_case = create_styled_map(case_coord, 15)
-                    tag_html_case = (
-                        f'<div style="display:inline-flex;align-items:center;gap:5px;background:#FFFFFF;'
-                        f'border:1.5px solid #B89758;border-radius:999px;padding:3px 9px;font-size:11.5px;'
-                        f'font-weight:700;color:#1E293B;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.14);">'
-                        f'<span style="width:8px;height:8px;border-radius:50%;background:#B89758;display:inline-block;"></span>'
-                        f'{html.escape(selected_case)}｜{avg_unit:.1f}萬</div>'
+                    case_map_html = build_maplibre_3d_html(
+                        [{
+                            "name": selected_case,
+                            "district": district,
+                            "lat": case_coord[0],
+                            "lon": case_coord[1],
+                            "bbox": case_geo_rec.get("bbox"),
+                            "floors": case_floors_num,
+                            "avg_unit": float(avg_unit or 0),
+                            "cnt": int(n_filtered),
+                            "source": case_geo_src,
+                            "query_text": case_geo_rec.get("query_text", ""),
+                            "viewer_url": target_url_3d,
+                            "land_no": raw_land_case,
+                            "doorplate": raw_door_case,
+                        }],
+                        center=case_coord,
+                        initial_zoom=16.0,
+                        initial_3d=True,
+                        height_px=340,
+                        single_case_mode=True,
                     )
-                    folium.Marker(
-                        location=case_coord,
-                        tooltip=f"{selected_case}｜{geo_target_case}",
-                        icon=folium.DivIcon(html=tag_html_case),
-                    ).add_to(m_case)
-                    st_folium(m_case, width=None, height=280, key=f"case_map_{deal_mode}_{norm_selected_case}", returned_objects=[])
+                    st_components.html(case_map_html, height=348)
+                    _src_label_map = {
+                        "manual": "📌 手動鎖定座標",
+                        "nlsc_landno": "🎯 176351 地號（國土測繪精準）",
+                        "nlsc_doorplate": "🎯 實登門牌（國土測繪精準）",
+                        "arcgis": "🎯 ArcGIS 門牌精準定位",
+                        "nominatim": "📍 OSM 門牌定位",
+                        "nlsc_road": "📍 國土測繪路名定位",
+                        "dist_fallback": "⚠️ 退回行政區中心（建議下方補地號或貼座標）",
+                    }
                     coord_txt = f"{case_coord[0]:.6f}, {case_coord[1]:.6f}"
-                    fallback_note = "（未命中精準座標，已退回行政區中心）" if case_geo_src == "dist_fallback" else ""
-                    st.caption(f"定位來源：`{case_geo_src}`｜查詢基準：{geo_target_case}｜經緯度：`{coord_txt}` {fallback_note}")
+                    st.caption(
+                        f"{_src_label_map.get(case_geo_src, case_geo_src)}｜樓高：`{case_floors_num}F`｜"
+                        f"經緯度：`{coord_txt}`  \n"
+                        f"地號：{raw_land_case or '無'}｜門牌：{raw_door_case or '無'}"
+                    )
                 else:
-                    st.caption(f"定位來源：`miss`｜查詢基準：{geo_target_case}｜經緯度：**未查到**（請確認地號或門牌是否完整）")
+                    st.caption("定位來源：`miss`｜經緯度：**未查到**（請展開下方補輸入地號或座標）")
+
+                with st.expander("🎯 精準定位微調（重新用 176351 地號查詢 / 貼上 Google Maps 座標）", expanded=False):
+                    g_c1, g_c2 = st.columns([1.0, 1.0])
+                    with g_c1:
+                        if st.button("🔄 重新以地號＋門牌定位", key=f"btn_regeo_{norm_selected_case}", use_container_width=True):
+                            st.session_state[f"force_regeo_{norm_selected_case}"] = True
+                            st.rerun()
+                    with g_c2:
+                        gmaps_q = urllib.parse.quote(f"{district} {raw_land_case or raw_door_case or selected_case}")
+                        st.link_button("🗺️ 開 Google Maps 查座標", f"https://www.google.com/maps/search/?api=1&query={gmaps_q}", use_container_width=True)
+                    with st.form(key=f"manual_geo_form_{norm_selected_case}"):
+                        m_coord_in = st.text_input(
+                            "貼上經緯度（例：25.033964, 121.564468）",
+                            value=f"{case_coord[0]:.6f}, {case_coord[1]:.6f}" if case_coord else "",
+                        )
+                        if st.form_submit_button("💾 永久鎖定此座標至 Supabase", use_container_width=True):
+                            parts = [p.strip() for p in m_coord_in.replace("，", ",").split(",") if p.strip()]
+                            if len(parts) == 2:
+                                try:
+                                    mlat, mlon = float(parts[0]), float(parts[1])
+                                    if _geo_in_taipei_bounds(mlat, mlon):
+                                        save_cloud_geo_record(norm_selected_case, {
+                                            "lat": round(mlat, 6),
+                                            "lon": round(mlon, 6),
+                                            "bbox": case_geo_rec.get("bbox") if case_geo_rec else None,
+                                            "source": "manual",
+                                            "query_text": "使用者手動鎖定",
+                                            "is_manual": True,
+                                            "district": district,
+                                        })
+                                        st.success("已鎖定精準座標並同步至 Supabase！")
+                                        st.rerun()
+                                    else:
+                                        st.error("座標不在雙北範圍內，請確認格式為「緯度, 經度」（約 25.xx, 121.xx）。")
+                                except Exception:
+                                    st.error("座標格式錯誤，請輸入兩個數字以逗號分隔。")
+                            else:
+                                st.error("請輸入「緯度, 經度」兩個數字。")
 
                 st.markdown('<div class="spec-section-title">➢ 官方資料來源</div>', unsafe_allow_html=True)
                 o_cols = st.columns(2)
                 for idx, (label, url) in enumerate(EXTERNAL_SOURCES[:5]):
                     o_cols[idx % 2].link_button(label, url, use_container_width=True)
+
+# === TAB 1.5：銷售用「電子表板」（地段環境／卡司團隊／平面圖／建材配備） ===
+with tab_board:
+    render_sales_board_tab(
+        is_area_view=is_area_view,
+        case_key=norm_selected_case,
+        display_name=selected_case,
+        district=district,
+        supabase_rest_url=SUPABASE_REST_URL,
+        supabase_project_url=SUPABASE_PROJECT_URL,
+        supabase_bucket=SUPABASE_MEDIA_BUCKET,
+        read_headers=_sb_headers(),
+        write_headers=_sb_write_headers(),
+        theme=T,
+        viewer_url=viewer_url_for_case(norm_selected_case),
+        fallback_persp_url=persp_ref if not is_area_view else "",
+        fallback_floorplan_url=floorplan_ref if not is_area_view else "",
+    )
 
 # === TAB 2：獨立「銷控表與銷售分析」分頁 ===
 with tab_matrix:
