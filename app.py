@@ -4212,14 +4212,7 @@ with h_right:
         unsafe_allow_html=True,
     )
 
-style_cols = st.columns(2)
-for idx, t_name in enumerate(THEMES.keys()):
-    is_cur = st.session_state["theme_name"] == t_name
-    if style_cols[idx].button(
-        f"{'● ' if is_cur else ''}{t_name}", key=f"theme_btn_{idx}", use_container_width=True
-    ):
-        st.session_state["theme_name"] = t_name
-        st.rerun()
+# 版型切換已統一保留於左側邊欄
 
 is_area_view = selected_case == default_area_opt
 clean_case_query = re.sub(r"^📊\s*【.*?】\s*", "", str(selected_case)).strip()
