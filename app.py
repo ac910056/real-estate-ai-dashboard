@@ -4357,9 +4357,12 @@ current_roc = now_tw().year - 1911
 
 def _render_source_preview_5(label, df_src, exp_key):
     if isinstance(df_src, pd.DataFrame) and not df_src.empty:
-        with st.expander(f"🔍 查看全部（{label}｜{len(df_src)} 筆）", key=exp_key):
-            st.caption("欄位：" + "、".join([str(c) for c in df_src.columns[:12]]))
-            st.dataframe(df_src, use_container_width=True, hide_index=True)
+        with st.expander(f"🔍 預覽資料（{label}｜共 {len(df_src):,} 筆）", key=exp_key):
+            st.caption(
+                f"為保持秒開，此處僅預覽前 100 筆（共 {len(df_src):,} 筆）｜欄位："
+                + "、".join([str(c) for c in df_src.columns[:12]])
+            )
+            st.dataframe(df_src.head(100), use_container_width=True, hide_index=True)
     else:
         st.caption(f"🔍 {label}：目前無資料")
 
