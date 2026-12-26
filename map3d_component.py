@@ -213,7 +213,7 @@ def build_maplibre_3d_html(
 <div class="hud-controls">
   <button id="btn2d" class="btn-mode {'' if initial_3d else 'active'}" onclick="setMode(false)">2D 平面</button>
   <button id="btn3d" class="btn-mode {'active' if initial_3d else ''}" onclick="setMode(true)">3D 大樓</button>
-  <button id="btnStyle" class="btn-mode" onclick="toggleBasemap()">切換國土測繪圖資</button>
+  <button id="btnStyle" class="btn-mode" onclick="cycleBasemap()">底圖：國土測繪</button>
 </div>
 
 <div class="legend-box">
@@ -230,37 +230,45 @@ const PT_DATA = {pt_geojson};
 const AUTO_3D_ZOOM = {auto_3d_zoom};
 let is3D = {'true' if initial_3d else 'false'};
 let manualLocked2D = false;
-let useNlsc = false;
+let basemapIdx = 0;
+const BASEMAPS = [
+  {{ id: 'nlsc-layer', label: '底圖：國土測繪' }},
+  {{ id: 'gray-layer', label: '底圖：極簡灰白' }},
+  {{ id: 'sat-layer',  label: '底圖：衛星航照' }}
+];
 
-const styleCarto = {{
+const mapStyle = {{
   version: 8,
   sources: {{
-    carto: {{
-      type: 'raster',
-      tiles: [
-        'https://a.basemaps.cartocdn.com/light_all/{{z}}/{{x}}/{{y}}@2x.png',
-        'https://b.basemaps.cartocdn.com/light_all/{{z}}/{{x}}/{{y}}@2x.png',
-        'https://c.basemaps.cartocdn.com/light_all/{{z}}/{{x}}/{{y}}@2x.png'
-      ],
-      tileSize: 256,
-      attribution: '© OpenStreetMap © CARTO'
-    }},
     nlsc: {{
       type: 'raster',
       tiles: ['https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{{z}}/{{y}}/{{x}}'],
       tileSize: 256,
       attribution: '內政部國土測繪中心'
+    }},
+    gray: {{
+      type: 'raster',
+      tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{{z}}/{{y}}/{{x}}'],
+      tileSize: 256,
+      attribution: 'Esri Light Gray'
+    }},
+    sat: {{
+      type: 'raster',
+      tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}'],
+      tileSize: 256,
+      attribution: 'Esri World Imagery'
     }}
   }},
   layers: [
-    {{ id: 'carto-layer', type: 'raster', source: 'carto', layout: {{ visibility: 'visible' }} }},
-    {{ id: 'nlsc-layer', type: 'raster', source: 'nlsc', layout: {{ visibility: 'none' }} }}
+    {{ id: 'nlsc-layer', type: 'raster', source: 'nlsc', layout: {{ visibility: 'visible' }} }},
+    {{ id: 'gray-layer', type: 'raster', source: 'gray', layout: {{ visibility: 'none' }} }},
+    {{ id: 'sat-layer',  type: 'raster', source: 'sat',  layout: {{ visibility: 'none' }} }}
   ]
 }};
 
 const map = new maplibregl.Map({{
   container: 'map',
-  style: styleCarto,
+  style: mapStyle,
   center: [{center_lon}, {center_lat}],
   zoom: {initial_zoom},
   pitch: {init_pitch},
@@ -297,11 +305,12 @@ function setMode(want3D, targetCenter) {{
   updateBadge();
 }}
 
-function toggleBasemap() {{
-  useNlsc = !useNlsc;
-  map.setLayoutProperty('carto-layer', 'visibility', useNlsc ? 'none' : 'visible');
-  map.setLayoutProperty('nlsc-layer', 'visibility', useNlsc ? 'visible' : 'none');
-  document.getElementById('btnStyle').textContent = useNlsc ? '切換極簡白底地圖' : '切換國土測繪圖資';
+function cycleBasemap() {{
+  basemapIdx = (basemapIdx + 1) % BASEMAPS.length;
+  BASEMAPS.forEach((bm, idx) => {{
+    map.setLayoutProperty(bm.id, 'visibility', idx === basemapIdx ? 'visible' : 'none');
+  }});
+  document.getElementById('btnStyle').textContent = BASEMAPS[basemapIdx].label;
 }}
 
 function sourceLabel(src) {{
@@ -381,35 +390,44 @@ map.on('load', () => {{
     id: 'cases-circle',
     type: 'circle',
     source: 'cases-pt',
-    maxzoom: 15.2,
+    maxzoom: 16.0,
     paint: {{
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 5.5, 13, 8.5, 15, 6],
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 6.5, 13, 9.5, 15.5, 7],
       'circle-color': ['get', 'color'],
-      'circle-stroke-width': 2,
+      'circle-stroke-width': 2.2,
       'circle-stroke-color': '#FFFFFF',
-      'circle-opacity': 0.94
+      'circle-opacity': 0.96
     }}
   }});
 
-  // 建案名稱與單價／樓高標籤
-  map.addLayer({{
-    id: 'cases-label',
-    type: 'symbol',
-    source: 'cases-pt',
-    minzoom: {'11.0' if single_case_mode else '12.6'},
-    layout: {{
-      'text-field': ['get', 'label'],
-      'text-size': 11.5,
-      'text-offset': [0, -1.35],
-      'text-anchor': 'bottom',
-      'text-allow-overlap': {'true' if single_case_mode else 'false'}
-    }},
-    paint: {{
-      'text-color': '#0F172A',
-      'text-halo-color': '#FFFFFF',
-      'text-halo-width': 2
-    }}
+  // HTML 中文浮動標籤（前 25 案或單案模式，零字型檔相依、繁體中文最清晰）
+  const labelMarkers = [];
+  const maxLabels = {'1' if single_case_mode else '25'};
+  PT_DATA.features.slice(0, maxLabels).forEach((feat) => {{
+    const p = feat.properties;
+    const el = document.createElement('div');
+    el.style.cssText = 'background:rgba(255,255,255,0.92);color:#0F172A;border:1px solid #CBD5E1;border-left:3px solid ' + p.color + ';border-radius:6px;padding:2px 6px;font-size:11px;font-weight:700;white-space:nowrap;box-shadow:0 2px 6px rgba(15,23,42,0.16);cursor:pointer;pointer-events:auto;';
+    el.textContent = p.name + ' ' + p.avg_unit + '萬';
+    el.onclick = (ev) => {{
+      ev.stopPropagation();
+      const pt = feat.geometry.coordinates;
+      manualLocked2D = false;
+      is3D = true;
+      map.flyTo({{ center: pt, zoom: Math.max(map.getZoom(), 15.8), pitch: 58, bearing: -18, duration: 800 }});
+      updateBadge();
+      openCasePopup(p, pt);
+    }};
+    const mk = new maplibregl.Marker({{ element: el, anchor: 'bottom', offset: [0, -10] }})
+      .setLngLat(feat.geometry.coordinates)
+      .addTo(map);
+    labelMarkers.push(mk);
   }});
+  function syncLabelVis() {{
+    const show = {'true' if single_case_mode else 'map.getZoom() >= 12.2'};
+    labelMarkers.forEach(mk => {{ mk.getElement().style.display = show ? 'block' : 'none'; }});
+  }}
+  syncLabelVis();
+  map.on('zoom', syncLabelVis);
 
   // 點選圓點或 3D 大樓：自動飛近切換 3D 並展開資訊卡
   ['cases-circle', 'cases-3d'].forEach(layerId => {{
